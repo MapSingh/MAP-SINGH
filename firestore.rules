@@ -83,7 +83,10 @@ service cloud.firestore {
     }
 
     function hasPaidMapAccess(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId)/billing/subscription);
+      let billingPath = /databases/$(database)/documents/users/$(userId)/billing/subscription;
+      return exists(billingPath)
+        && get(billingPath).data.expiresAtMs is int
+        && get(billingPath).data.expiresAtMs > request.time.toMillis();
     }
 
     function practicedMapLimitOk(userId, data) {

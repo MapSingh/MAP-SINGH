@@ -347,23 +347,38 @@ export class BillingStore {
     return { subscriptions: {}, orders: {}, aiUsage: {}, processedPayments: {} };
   }
 
+  private reload(): void {
+    this.data = this.load();
+  }
+
   private persist(): void {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.${process.pid}.tmp`;
+    const fd = fs.openSync(tmp, 'w');
     try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const tmp = `${this.filePath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8');
-      fs.renameSync(tmp, this.filePath);
-    } catch (err) {
-      console.error('[billing-store] Failed to persist billing state:', err instanceof Error ? err.message : err);
+      fs.writeFileSync(fd, JSON.stringify(this.data, null, 2), 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
     }
+    fs.renameSync(tmp, this.filePath);
+  }
+
+  assertWritable(): void {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const probe = `${this.filePath}.probe`;
+    fs.writeFileSync(probe, 'ok', 'utf8');
+    fs.unlinkSync(probe);
   }
 
   saveOrder(order: PaymentOrderRecord): void {
+    this.reload();
     this.data.orders[order.orderId] = order;
     this.persist();
   }
 
   getOrder(orderId: string): PaymentOrderRecord | null {
+    this.reload();
     return this.data.orders[orderId] ?? null;
   }
 
@@ -377,6 +392,7 @@ export class BillingStore {
     durationDays: number;
     now?: Date;
   }): SubscriptionRecord {
+    this.reload();
     const now = params.now ?? new Date();
     const existingOrder = this.data.orders[params.orderId];
     const processed = this.data.processedPayments[params.paymentId];
@@ -428,6 +444,7 @@ export class BillingStore {
   }
 
   getActiveSubscription(uid: string, nowMs: number = Date.now()): SubscriptionRecord | null {
+    this.reload();
     const sub = this.data.subscriptions[uid];
     if (!sub) return null;
     if (Date.parse(sub.expiresAt) <= nowMs) return null;
@@ -435,6 +452,7 @@ export class BillingStore {
   }
 
   getAiUsageToday(subjectKey: string, now: Date = new Date()): { dateKey: string; count: number } {
+    this.reload();
     const dateKey = getIstDateKey(now);
     const entry = this.data.aiUsage[subjectKey];
     if (!entry || entry.dateKey !== dateKey) {
@@ -454,6 +472,7 @@ export class BillingStore {
     dailyLimit: number;
     remainingToday: number;
   } {
+    this.reload();
     const dateKey = getIstDateKey(now);
     const current = this.getAiUsageToday(subjectKey, now);
     if (current.count >= dailyLimit) {
@@ -488,6 +507,7 @@ export class BillingStore {
   }
 
   refundAiQuota(subjectKey: string, dateKey: string): void {
+    this.reload();
     const entry = this.data.aiUsage[subjectKey];
     if (!entry || entry.dateKey !== dateKey || entry.count <= 0) return;
     entry.count -= 1;
@@ -498,6 +518,7 @@ export class BillingStore {
   }
 
   getProcessedPayment(paymentId: string): { orderId: string; uid: string; activatedAt: string } | null {
+    this.reload();
     return this.data.processedPayments[paymentId] ?? null;
   }
 

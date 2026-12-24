@@ -306,15 +306,6 @@ export async function startRazorpayUpgrade(params: {
           }
 
           saveStoredEntitlementToken(params.user.uid, verifyData.entitlementToken);
-          await saveCloudEntitlement({
-            uid: params.user.uid,
-            planName: verifyData.planName ?? orderData.planName ?? DEFAULT_BILLING_PUBLIC_CONFIG.planName,
-            priceInr: verifyData.priceInr ?? orderData.priceInr ?? DEFAULT_BILLING_PUBLIC_CONFIG.priceInr,
-            orderId: verifyData.orderId ?? paymentPayload.razorpay_order_id,
-            paymentId: verifyData.paymentId ?? paymentPayload.razorpay_payment_id,
-            expiresAt: verifyData.planExpiresAt ?? '',
-            entitlementToken: verifyData.entitlementToken,
-          });
           params.onVerified(
             {
               dateKey: verifyData.dateKey ?? '',

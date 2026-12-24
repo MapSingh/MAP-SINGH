@@ -32,6 +32,7 @@ import {
   type ServerBillingConfig,
   type VerifiedFirebaseUser,
 } from './src/utils/serverBilling';
+import { writeCloudBillingSubscription } from './src/utils/firebaseAdmin';
 import { buildQuestionCacheKey } from './src/utils/questionTranslation';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -586,6 +587,9 @@ async function fetchCapturedRazorpayPayment(
 
 async function startServer() {
   getServerBillingConfig();
+  if (process.env.NODE_ENV === 'production') {
+    billingStore.assertWritable();
+  }
   const app = express();
   if (process.env.TRUST_PROXY === '1') {
     app.set('trust proxy', 1);
@@ -865,6 +869,20 @@ async function startServer() {
       cfg.entitlementSecret,
     );
 
+    try {
+      await writeCloudBillingSubscription({
+        uid: sub.uid,
+        planName: sub.planName,
+        priceInr: sub.priceInr,
+        orderId: sub.orderId,
+        paymentId: sub.paymentId,
+        expiresAt: sub.expiresAt,
+        entitlementToken,
+      });
+    } catch (err) {
+      console.error('[razorpay/verify] Failed to write cloud billing doc:', err);
+    }
+
     const today = billingStore.getAiUsageToday(`uid:${sub.uid}`);
     res.json({
       verified: true,
@@ -922,7 +940,7 @@ async function startServer() {
         }
         const order = billingStore.getOrder(orderId);
         if (order) {
-          billingStore.markOrderPaidAndActivateSubscription({
+          const sub = billingStore.markOrderPaidAndActivateSubscription({
             orderId,
             paymentId,
             uid: order.uid,
@@ -931,6 +949,23 @@ async function startServer() {
             priceInr: order.priceInr,
             durationDays: cfg.durationDays,
           });
+          const entitlementToken = signEntitlementToken(
+            { uid: sub.uid, expiresAt: sub.expiresAt, orderId: sub.orderId, iat: Date.now() },
+            cfg.entitlementSecret,
+          );
+          try {
+            await writeCloudBillingSubscription({
+              uid: sub.uid,
+              planName: sub.planName,
+              priceInr: sub.priceInr,
+              orderId: sub.orderId,
+              paymentId: sub.paymentId,
+              expiresAt: sub.expiresAt,
+              entitlementToken,
+            });
+          } catch (err) {
+            console.error('[razorpay/webhook] Failed to write cloud billing doc:', err);
+          }
         } else if (cfg.razorpayKeyId && cfg.razorpayKeySecret && /^order_[A-Za-z0-9]+$/.test(orderId)) {
           // Resilience across container restarts: look up order notes.uid from Razorpay
           try {
@@ -949,7 +984,7 @@ async function startServer() {
                   typeof rpOrder.amount === 'number' && rpOrder.amount >= 100
                     ? Math.round(rpOrder.amount / 100)
                     : cfg.priceInr;
-                billingStore.markOrderPaidAndActivateSubscription({
+                const sub = billingStore.markOrderPaidAndActivateSubscription({
                   orderId,
                   paymentId,
                   uid,
@@ -958,6 +993,23 @@ async function startServer() {
                   priceInr,
                   durationDays: cfg.durationDays,
                 });
+                const entitlementToken = signEntitlementToken(
+                  { uid: sub.uid, expiresAt: sub.expiresAt, orderId: sub.orderId, iat: Date.now() },
+                  cfg.entitlementSecret,
+                );
+                try {
+                  await writeCloudBillingSubscription({
+                    uid: sub.uid,
+                    planName: sub.planName,
+                    priceInr: sub.priceInr,
+                    orderId: sub.orderId,
+                    paymentId: sub.paymentId,
+                    expiresAt: sub.expiresAt,
+                    entitlementToken,
+                  });
+                } catch (err) {
+                  console.error('[razorpay/webhook] Failed to write cloud billing doc:', err);
+                }
               }
             }
           } catch (err) {

@@ -188,6 +188,12 @@ test('BillingStore enforces daily AI limits and activates verified subscriptions
       now: day1,
     });
     assert.equal(replay.expiresAt, sub.expiresAt);
+
+    const restarted = new BillingStore(tmpDir);
+    const restored = restarted.getActiveSubscription('u1', day1.getTime());
+    assert.ok(restored);
+    assert.equal(restored?.expiresAt, sub.expiresAt);
+    restarted.assertWritable();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
