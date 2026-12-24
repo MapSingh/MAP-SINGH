@@ -1,0 +1,344 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRegionSlug(slug) {
+      return slug is string && slug.size() >= 1 && slug.size() <= 40 && slug.matches('^[a-z0-9\\-]+$');
+    }
+
+    function isValidPracticedMapIds(ids) {
+      return ids is list
+        && ids.size() <= 45
+        && (ids.size() == 0 || isValidRegionSlug(ids[0]))
+        && (ids.size() <= 1 || isValidRegionSlug(ids[ids.size() - 1]));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidStudentProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'studentClass',
+          'totalQuizzes',
+          'totalScore',
+          'totalMaxScore',
+          'totalCorrect',
+          'totalQuestions',
+          'totalTimeSeconds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'studentClass',
+          'totalQuizzes',
+          'totalScore',
+          'totalMaxScore',
+          'totalCorrect',
+          'totalQuestions',
+          'totalTimeSeconds',
+          'practicedMapIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.studentClass is int
+        && data.studentClass >= 7
+        && data.studentClass <= 12
+        && data.totalQuizzes is int && data.totalQuizzes >= 0 && data.totalQuizzes <= 100000
+        && data.totalScore is int && data.totalScore >= 0 && data.totalScore <= 100000000
+        && data.totalMaxScore is int && data.totalMaxScore >= 0 && data.totalMaxScore <= 100000000
+        && data.totalScore <= data.totalMaxScore
+        && data.totalCorrect is int && data.totalCorrect >= 0 && data.totalCorrect <= 1000000
+        && data.totalQuestions is int && data.totalQuestions >= 0 && data.totalQuestions <= 1000000
+        && data.totalCorrect <= data.totalQuestions
+        && data.totalTimeSeconds is int && data.totalTimeSeconds >= 0 && data.totalTimeSeconds <= 100000000
+        && (!('practicedMapIds' in data) || isValidPracticedMapIds(data.practicedMapIds))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuizAttempt(data, userId, attemptId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'mode',
+          'regionId',
+          'regionName',
+          'subject',
+          'topic',
+          'classLevel',
+          'score',
+          'maxScore',
+          'correctCount',
+          'firstTryCount',
+          'totalQuestions',
+          'accuracy',
+          'timeSeconds',
+          'completedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'mode',
+          'regionId',
+          'regionName',
+          'subject',
+          'topic',
+          'classLevel',
+          'score',
+          'maxScore',
+          'correctCount',
+          'firstTryCount',
+          'totalQuestions',
+          'accuracy',
+          'timeSeconds',
+          'completedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == attemptId
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.mode in ['map', 'mcq']
+        && isValidRegionSlug(data.regionId)
+        && data.regionName is string && data.regionName.size() >= 1 && data.regionName.size() <= 60
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 60
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 80
+        && data.classLevel is int && (data.classLevel == 0 || (data.classLevel >= 7 && data.classLevel <= 12))
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 50
+        && data.maxScore is int && data.maxScore >= 1 && data.maxScore <= 5000
+        && data.score is int && data.score >= 0 && data.score <= data.maxScore
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= data.totalQuestions
+        && data.firstTryCount is int && data.firstTryCount >= 0 && data.firstTryCount <= data.correctCount
+        && data.accuracy is int && data.accuracy >= 0 && data.accuracy <= 100
+        && data.timeSeconds is int && data.timeSeconds >= 0 && data.timeSeconds <= 7200
+        && data.completedAt is timestamp;
+    }
+
+    function isValidBillingSubscription(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'planName',
+          'priceInr',
+          'orderId',
+          'paymentId',
+          'expiresAt',
+          'entitlementToken',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'planName',
+          'priceInr',
+          'orderId',
+          'paymentId',
+          'expiresAt',
+          'entitlementToken',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 80
+        && data.priceInr is int && data.priceInr >= 1 && data.priceInr <= 100000
+        && data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 80
+        && data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 80
+        && data.expiresAt is string && data.expiresAt.size() >= 10 && data.expiresAt.size() <= 40
+        && data.entitlementToken is string && data.entitlementToken.size() >= 20 && data.entitlementToken.size() <= 1024
+        && data.updatedAt is timestamp;
+    }
+
+    // --- /users/{userId} (PII Isolated, Owner-Only) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidStudentProfile(incoming())
+        && incoming().email == request.auth.token.email
+        && incoming().totalQuizzes == 0
+        && incoming().totalScore == 0
+        && incoming().totalMaxScore == 0
+        && incoming().totalCorrect == 0
+        && incoming().totalQuestions == 0
+        && incoming().totalTimeSeconds == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidStudentProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update profile details (display name / class / photo)
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentClass', 'photoURL', 'updatedAt'])
+          ||
+          // Action 2: Record completed quiz attempt stats monotonically
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalQuizzes',
+              'totalScore',
+              'totalMaxScore',
+              'totalCorrect',
+              'totalQuestions',
+              'totalTimeSeconds',
+              'updatedAt'
+            ])
+            && incoming().totalQuizzes == existing().totalQuizzes + 1
+            && incoming().totalScore >= existing().totalScore
+            && incoming().totalMaxScore > existing().totalMaxScore
+            && incoming().totalCorrect >= existing().totalCorrect
+            && incoming().totalQuestions > existing().totalQuestions
+            && incoming().totalTimeSeconds >= existing().totalTimeSeconds
+          )
+          ||
+          // Action 3: Append newly unlocked/practiced map slugs monotonically (never shrink to bypass free map limit)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['practicedMapIds', 'updatedAt'])
+            && 'practicedMapIds' in incoming()
+            && (!('practicedMapIds' in existing()) || (
+              incoming().practicedMapIds.size() >= existing().practicedMapIds.size()
+              && incoming().practicedMapIds.hasAll(existing().practicedMapIds)
+            ))
+          )
+          ||
+          // Action 4: Decrement KPI totals by exactly one deleted attempt (never shrinks practicedMapIds)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalQuizzes',
+              'totalScore',
+              'totalMaxScore',
+              'totalCorrect',
+              'totalQuestions',
+              'totalTimeSeconds',
+              'updatedAt'
+            ])
+            && existing().totalQuizzes >= 1
+            && incoming().totalQuizzes == existing().totalQuizzes - 1
+            && incoming().totalScore <= existing().totalScore
+            && incoming().totalMaxScore <= existing().totalMaxScore
+            && incoming().totalCorrect <= existing().totalCorrect
+            && incoming().totalQuestions <= existing().totalQuestions
+            && incoming().totalTimeSeconds <= existing().totalTimeSeconds
+          )
+        );
+
+      // Allow verified owner to delete their own profile (for Play Store & privacy account deletion)
+      allow delete: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId);
+
+      // --- /users/{userId}/attempts/{attemptId} (Master Gate + Immutable Records) ---
+      match /attempts/{attemptId} {
+        allow get: if isValidId(userId) && isValidId(attemptId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(attemptId)
+          && isOwner(userId)
+          && isValidQuizAttempt(incoming(), userId, attemptId)
+          && incoming().completedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+
+        // Immutable once completed
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(attemptId)
+          && isOwner(userId)
+          && resource.data.userId == request.auth.uid;
+      }
+
+      // --- /users/{userId}/billing/{docId} (Cross-device sync of server-signed HMAC token) ---
+      // Client cannot forge Pro access: backend strictly verifies HMAC signature of entitlementToken.
+      match /billing/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'subscription' && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'subscription'
+          && isOwner(userId)
+          && isValidBillingSubscription(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'subscription'
+          && isOwner(userId)
+          && isValidBillingSubscription(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'planName',
+            'priceInr',
+            'orderId',
+            'paymentId',
+            'expiresAt',
+            'entitlementToken',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'subscription'
+          && isOwner(userId);
+      }
+    }
+  }
+}

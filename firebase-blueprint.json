@@ -1,0 +1,269 @@
+{
+  "entities": {
+    "StudentProfile": {
+      "title": "StudentProfile",
+      "description": "Private student profile containing personal email, class level, and aggregate quiz progress statistics.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the student."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Student display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Verified student email address (PII, owner-only access)."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional profile photo URL."
+        },
+        "studentClass": {
+          "type": "integer",
+          "description": "Current school class between 7 and 12."
+        },
+        "totalQuizzes": {
+          "type": "integer",
+          "description": "Total completed quizzes count."
+        },
+        "totalScore": {
+          "type": "integer",
+          "description": "Cumulative points earned across completed quizzes."
+        },
+        "totalMaxScore": {
+          "type": "integer",
+          "description": "Cumulative maximum possible points."
+        },
+        "totalCorrect": {
+          "type": "integer",
+          "description": "Total correctly answered questions."
+        },
+        "totalQuestions": {
+          "type": "integer",
+          "description": "Total attempted questions."
+        },
+        "totalTimeSeconds": {
+          "type": "integer",
+          "description": "Cumulative seconds spent in quizzes."
+        },
+        "practicedMapIds": {
+          "type": "array",
+          "description": "Distinct region slug IDs unlocked/practiced by the student (bounded to 45)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "studentClass",
+        "totalQuizzes",
+        "totalScore",
+        "totalMaxScore",
+        "totalCorrect",
+        "totalQuestions",
+        "totalTimeSeconds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Immutable record of a completed Map or MCQ quiz attempt owned by a student.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique attempt identifier."
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["map", "mcq"],
+          "description": "Quiz mode."
+        },
+        "regionId": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-z0-9\\-]+$",
+          "description": "Region slug identifier."
+        },
+        "regionName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable region name."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Subject category."
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Specific topic title."
+        },
+        "classLevel": {
+          "type": "integer",
+          "description": "Class level (7-12) or 0 for mixed/all classes."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Points earned."
+        },
+        "maxScore": {
+          "type": "integer",
+          "description": "Maximum possible points."
+        },
+        "correctCount": {
+          "type": "integer",
+          "description": "Questions answered correctly within 3 attempts."
+        },
+        "firstTryCount": {
+          "type": "integer",
+          "description": "Questions answered correctly on the first attempt."
+        },
+        "totalQuestions": {
+          "type": "integer",
+          "description": "Total number of questions in the quiz."
+        },
+        "accuracy": {
+          "type": "integer",
+          "description": "Rounded accuracy percentage (0-100)."
+        },
+        "timeSeconds": {
+          "type": "integer",
+          "description": "Elapsed time in seconds."
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of completion."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "mode",
+        "regionId",
+        "regionName",
+        "subject",
+        "topic",
+        "classLevel",
+        "score",
+        "maxScore",
+        "correctCount",
+        "firstTryCount",
+        "totalQuestions",
+        "accuracy",
+        "timeSeconds",
+        "completedAt"
+      ]
+    },
+    "BillingSubscription": {
+      "title": "BillingSubscription",
+      "description": "Cross-device backup of a server-signed HMAC Pro entitlement token. The server strictly verifies the HMAC signature before granting Pro access.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "planName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Purchased plan display name."
+        },
+        "priceInr": {
+          "type": "integer",
+          "description": "Amount paid in INR."
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Razorpay order ID."
+        },
+        "paymentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Razorpay payment ID."
+        },
+        "expiresAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40,
+          "description": "ISO timestamp when the subscription expires."
+        },
+        "entitlementToken": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 1024,
+          "description": "Server-signed HMAC-SHA256 entitlement token verified on every billing/AI request."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the token record was synced."
+        }
+      },
+      "required": [
+        "uid",
+        "planName",
+        "priceInr",
+        "orderId",
+        "paymentId",
+        "expiresAt",
+        "entitlementToken",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/StudentProfile" },
+      "description": "Private student profile documents strictly owned by the authenticated user."
+    },
+    "/users/{userId}/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "Immutable student quiz attempt records scoped under the owning student's document."
+    },
+    "/users/{userId}/billing/{docId}": {
+      "schema": { "$ref": "#/entities/BillingSubscription" },
+      "description": "Private cross-device sync document storing the server-signed entitlement token for the owning user."
+    }
+  }
+}

@@ -1,0 +1,1452 @@
+import 'dotenv/config';
+import express, { type Request, type Response } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI } from '@google/genai';
+import { EXAM_TRACKS } from './src/data/exams';
+import { loadRegionMapData } from './src/data/mapLoader';
+import { TINY_WORLD_UNIT_IDS } from './src/data/regionFacts';
+import { REGION_BY_ID, REGIONS, SUBJECTS, type ClassLevel } from './src/data/regions';
+import {
+  ALL_BANK_TOPICS,
+  detectRegionFromText,
+  normalizeCoachRegionId,
+  sanitizeCoachConceptCard,
+  sanitizeCoachMapQuestions,
+  sanitizeCoachMcqQuestions,
+  sanitizeCoachSessionPlan,
+  type MapUnitLite,
+} from './src/utils/coachPlanner';
+import {
+  getServerBillingConfig,
+  signEntitlementToken,
+  toPublicBillingConfig,
+  verifyEntitlementToken,
+  verifyFirebaseIdToken,
+  verifyRazorpaySignature,
+  verifyRazorpayWebhookSignature,
+  BillingStore,
+  type ServerBillingConfig,
+  type VerifiedFirebaseUser,
+} from './src/utils/serverBilling';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const rawPort = Number.parseInt(process.env.PORT ?? '', 10);
+const PORT = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 3000;
+const isProd =
+  process.env.NODE_ENV === 'production' || path.basename(__filename) === 'server.js';
+
+// Lazily initialized server-side Gemini client (API key stays strictly on the server)
+let aiClient: GoogleGenAI | null = null;
+function getAiClient(): GoogleGenAI {
+  if (!aiClient) {
+    aiClient = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return aiClient;
+}
+
+const REGION_CATALOG_TEXT = REGIONS.map((r) => `${r.id} (${r.name})`).join(', ');
+const EXAM_CATALOG_TEXT = EXAM_TRACKS.map((t) => `${t.id}: ${t.label}`).join('; ');
+const TOPIC_CATALOG_TEXT = ALL_BANK_TOPICS.join(', ');
+
+// In-memory cache of real SVG unit catalogs so map questions always match clickable polygons
+const unitCatalogCache = new Map<string, MapUnitLite[]>();
+
+async function getRegionUnits(regionId: string): Promise<MapUnitLite[]> {
+  const safeId = REGION_BY_ID[regionId] ? regionId : 'india';
+  const cached = unitCatalogCache.get(safeId);
+  if (cached) return cached;
+  try {
+    const mapData = await loadRegionMapData(safeId);
+    const filtered =
+      safeId === 'world'
+        ? mapData.units.filter((u) => !TINY_WORLD_UNIT_IDS.has(u.id))
+        : mapData.units;
+    const lite: MapUnitLite[] = filtered.map((u) => ({ id: u.id, name: u.name }));
+    unitCatalogCache.set(safeId, lite);
+    return lite;
+  } catch (err) {
+    console.error(`[server] Failed to load map units for ${safeId}:`, err);
+    return [];
+  }
+}
+
+function formatUnitsForPrompt(units: MapUnitLite[], maxCount = 190): string {
+  return units
+    .slice(0, maxCount)
+    .map((u) => `${u.id}=${u.name}`)
+    .join(', ');
+}
+
+const MAP_QUESTION_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    prompt: {
+      type: 'string',
+      description:
+        'Specific question asking the student to click the correct state/district/country on the map. NEVER include the answer unit name in the prompt.',
+    },
+    hint: {
+      type: 'string',
+      description: 'Short non-spoiler geographic clue.',
+    },
+    targetUnitId: {
+      type: 'string',
+      description: 'EXACT id copied verbatim from the provided SVG unit list.',
+    },
+    targetName: {
+      type: 'string',
+      description: 'EXACT display name matching targetUnitId.',
+    },
+    explanation: {
+      type: 'string',
+      description: '1-2 concise NCERT/exam factual sentences explaining why this location is right.',
+    },
+    topic: { type: 'string' },
+    subject: { type: 'string', enum: [...SUBJECTS] },
+    classLevel: { type: 'integer' },
+  },
+  required: ['prompt', 'hint', 'targetUnitId', 'targetName', 'explanation'],
+};
+
+const MCQ_QUESTION_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    prompt: {
+      type: 'string',
+      description: 'Sharp, unambiguous NCERT/UPSC/SSC/NDA style multiple-choice question on the exact requested topic.',
+    },
+    hint: {
+      type: 'string',
+      description: 'Short non-spoiler hint.',
+    },
+    options: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Exactly 4 distinct, plausible answer options.',
+    },
+    correctIndex: {
+      type: 'integer',
+      description: '0-based index (0, 1, 2, or 3) of the single correct option in options.',
+    },
+    explanation: {
+      type: 'string',
+      description: '1-2 concise factual sentences grounded in NCERT/standard exam texts.',
+    },
+    topic: { type: 'string' },
+    subject: { type: 'string', enum: [...SUBJECTS] },
+    classLevel: { type: 'integer' },
+  },
+  required: ['prompt', 'hint', 'options', 'correctIndex', 'explanation'],
+};
+
+const COACH_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    reply: {
+      type: 'string',
+      description:
+        'Concise, accurate teacher-style coaching reply grounded in NCERT Classes 7-12, UPSC, SSC, and NDA/CDS syllabi. 2-5 short sentences or bullet lines (plain text, no markdown tables).',
+    },
+    conceptCard: {
+      type: 'object',
+      description:
+        'Optional quick-revision card when explaining a geography/history/polity concept or answering a doubt.',
+      properties: {
+        title: { type: 'string' },
+        points: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '3 to 5 crisp, high-yield exam facts.',
+        },
+        examTip: {
+          type: 'string',
+          description: 'One sharp mnemonic, map trick, or common exam trap.',
+        },
+      },
+      required: ['title', 'points', 'examTip'],
+    },
+    sessionPlan: {
+      type: 'object',
+      description:
+        'Include whenever the student wants to practice, drill, revise, test, quiz, or see a region/topic on the live map or MCQs.',
+      properties: {
+        title: { type: 'string' },
+        customFocus: {
+          type: 'string',
+          description:
+            'Short exact label of what the student specifically requested (e.g. "Tropic of Cancer States", "Iron Ore Mines of India", "European Capitals", "West-Flowing Rivers").',
+        },
+        regionId: {
+          type: 'string',
+          description: 'Must match a valid regionId from the catalog (e.g. india, world, rajasthan, europe).',
+        },
+        mode: { type: 'string', enum: ['map', 'mcq'] },
+        subject: { type: 'string', enum: ['all', ...SUBJECTS] },
+        topic: {
+          type: 'string',
+          description: 'Closest topic name from catalog or "all".',
+        },
+        examTrack: {
+          type: 'string',
+          enum: ['all', ...EXAM_TRACKS.map((t) => t.id)],
+        },
+        sourceFilter: { type: 'string', enum: ['all', 'ncert', 'pyq'] },
+        markingScheme: { type: 'string', enum: ['none', 'upsc', 'ssc'] },
+        desiredCount: { type: 'integer' },
+        reason: { type: 'string' },
+      },
+      required: [
+        'title',
+        'customFocus',
+        'regionId',
+        'mode',
+        'subject',
+        'topic',
+        'examTrack',
+        'sourceFilter',
+        'markingScheme',
+        'desiredCount',
+        'reason',
+      ],
+    },
+    customMapQuestions: {
+      type: 'array',
+      description:
+        'When including sessionPlan and the requested topic can be practiced on the SVG map, generate 5 to 10 bespoke clickable map questions strictly about the student’s EXACT requested topic (no generic filler). Leave empty only if the topic cannot be mapped onto polygons.',
+      items: MAP_QUESTION_ITEM_SCHEMA,
+    },
+    customMcqQuestions: {
+      type: 'array',
+      description:
+        'When including sessionPlan, generate 5 to 10 bespoke 4-option MCQs strictly about the student’s EXACT requested topic (no generic filler). Essential for MCQ/exam mode and conceptual topics.',
+      items: MCQ_QUESTION_ITEM_SCHEMA,
+    },
+    followUps: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '2 or 3 short next prompts the student can click.',
+    },
+  },
+  required: ['reply', 'followUps'],
+};
+
+const BESPOKE_QUESTIONS_SCHEMA = {
+  type: 'object',
+  properties: {
+    mapQuestions: {
+      type: 'array',
+      items: MAP_QUESTION_ITEM_SCHEMA,
+      description: 'Bespoke clickable SVG map questions strictly on the requested topic using exact unit IDs.',
+    },
+    mcqQuestions: {
+      type: 'array',
+      items: MCQ_QUESTION_ITEM_SCHEMA,
+      description: 'Bespoke 4-option MCQs strictly on the requested topic.',
+    },
+  },
+  required: ['mapQuestions', 'mcqQuestions'],
+};
+
+function buildSystemInstruction(
+  candidateRegionId: string,
+  candidateUnits: MapUnitLite[],
+  studentContext?: string,
+  activeQuestion?: string,
+  language: 'en' | 'hi' = 'en',
+): string {
+  const regionName = REGION_BY_ID[candidateRegionId]?.name ?? 'India';
+  const languageDirective =
+    language === 'hi'
+      ? 'LANGUAGE REQUIREMENT (CRITICAL): The student selected Hindi. Write `reply`, `conceptCard` (title, bullets, examTip), `followUps`, `sessionPlan.title`, and ALL question `prompt`, `hint`, `options`, and `explanation` fields in clear, natural Hindi (Devanagari script). Keep proper exam acronyms (NCERT, UPSC, SSC, NDA, MCQ) natural. CRITICAL: Keep `targetUnitId` (and `regionId`, `subject`, `examTrack`, `markingScheme`) strictly in exact English/ID form copied verbatim from the SVG list so map click grading continues to work accurately.'
+      : 'LANGUAGE: Respond in clear, concise English.';
+  const parts = [
+    languageDirective,
+    'You are the AtlasQuiz AI Coach — a specialized Indian Geography, History, Civics, and World Atlas tutor for CBSE Classes 7-12, UPSC Prelims, SSC/State PSC, and NDA/CDS students.',
+    'You are NOT a generic chatbot. You directly launch REAL interactive SVG Map Practice sessions and MCQ/Exam Mode tests right inside the student’s split-screen workspace using the bespoke questions you write.',
+    'Critical Rules:',
+    '1. Whenever the student asks to practice, drill, quiz, revise, test, or focus on ANY study topic, region, class, or exam, ALWAYS populate `sessionPlan` AND write bespoke `customMapQuestions` and/or `customMcqQuestions` strictly matching the student’s EXACT topic — NEVER substitute unrelated generic topics.',
+    '   - Examples: "Tropic of Cancer states" -> ONLY the 8 states it crosses (Gujarat, Rajasthan, Madhya Pradesh, Chhattisgarh, Jharkhand, West Bengal, Tripura, Mizoram).',
+    '   - "Only iron ore mines" -> ONLY major iron ore mines/belts (Bailadila, Kudremukh, Mayurbhanj/Badampahar, Keonjhar, Bellary-Hospet, Goa, etc.).',
+    '   - "West-flowing rivers" -> ONLY west-flowing rivers (Narmada, Tapi, Mahi, Sabarmati, Luni, Periyar, Mandovi, Zuari, etc.).',
+    '   - "European capitals" -> set regionId="europe" and ask ONLY European capitals.',
+    '   - "ASEAN countries" -> set regionId="asia" (or "world") and ask ONLY ASEAN members.',
+    '2. If the student asks for negative marking, exam mode, UPSC Prelims test, or SSC mock test, set `mode: "mcq"` and `markingScheme: "upsc"` (+2/-0.67) or `"ssc"` (+2/-0.50). For map drills ("on the map", "locate", "click"), set `mode: "map"` and `markingScheme: "none"`.',
+    '3. Keep every factual claim strictly accurate according to official NCERT textbooks (Contemporary India I & II, India: Physical Environment, India: People & Economy, Fundamentals of Human Geography) and standard atlases.',
+    '4. For `customMapQuestions`, EVERY `targetUnitId` MUST be copied verbatim from the clickable SVG unit list below. NEVER write the target state/district/country name in `prompt` or `hint` (no spoilers!).',
+    '5. For `customMcqQuestions`, give exactly 4 distinct options and the exact 0-based `correctIndex`.',
+    '6. If the topic is purely conceptual/non-map (e.g., Articles of the Constitution, Monsoon mechanism, Five-Year Plans), set `mode: "mcq"`, write strong `customMcqQuestions`, and leave `customMapQuestions` empty (or only map items that genuinely match a polygon).',
+    '7. Keep `reply` warm, direct, and concise. Include a `conceptCard` with 3-5 high-yield bullet points and one sharp `examTip` whenever teaching or reviewing mistakes.',
+    '8. Never ask the student for an API key. Never talk about JSON or internal tools.',
+    `Valid regionIds: ${REGION_CATALOG_TEXT}`,
+    `Valid subjects: all, ${SUBJECTS.join(', ')}`,
+    `Valid examTracks: all, ${EXAM_CATALOG_TEXT}`,
+    `Valid topics: all, ${TOPIC_CATALOG_TEXT}`,
+  ];
+  if (candidateUnits.length > 0) {
+    parts.push(
+      `Clickable SVG units for candidate region "${candidateRegionId}" (${regionName}) — copy targetUnitId verbatim:`,
+      formatUnitsForPrompt(candidateUnits),
+    );
+  }
+  if (studentContext) {
+    parts.push(`Student Profile Context: ${studentContext}`);
+  }
+  if (activeQuestion) {
+    parts.push(`Active Question Student Is Viewing Right Now: ${activeQuestion}`);
+  }
+  return parts.join('\n');
+}
+
+interface IncomingMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+function sanitizeMessages(raw: unknown): IncomingMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const clean: IncomingMessage[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const role = obj.role === 'assistant' ? 'assistant' : obj.role === 'user' ? 'user' : null;
+    const content = typeof obj.content === 'string' ? obj.content.trim().slice(0, 1200) : '';
+    if (role && content) clean.push({ role, content });
+  }
+  return clean.slice(-14);
+}
+
+async function createJsonInteractionWithRetry(
+  prompt: string,
+  systemInstruction: string,
+  schema: Record<string, unknown>,
+  maxRetries = 1,
+) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await getAiClient().interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+        store: false,
+      });
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransient = msg.includes('429') || msg.includes('503') || msg.includes('UNAVAILABLE');
+      if (attempt < maxRetries && isTransient) {
+        await new Promise((r) => setTimeout(r, 700 + Math.random() * 400));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+}
+
+async function generateBespokeQuestionsForRegion(params: {
+  regionId: string;
+  focus: string;
+  mode: 'map' | 'mcq' | 'both';
+  count: number;
+  subject?: string;
+  classLevel?: ClassLevel;
+  examTrack?: string;
+  excludePrompts?: string[];
+  language?: 'en' | 'hi';
+}): Promise<{
+  mapQuestions: ReturnType<typeof sanitizeCoachMapQuestions>;
+  mcqQuestions: ReturnType<typeof sanitizeCoachMcqQuestions>;
+}> {
+  const units = await getRegionUnits(params.regionId);
+  const regionName = REGION_BY_ID[params.regionId]?.name ?? params.regionId;
+  const targetCount = Math.max(4, Math.min(10, Math.round(params.count || 8)));
+  const wantMap = params.mode === 'map' || params.mode === 'both';
+  const wantMcq = params.mode === 'mcq' || params.mode === 'both';
+  const isHindi = params.language === 'hi';
+
+  const sysLines = [
+    isHindi
+      ? 'LANGUAGE REQUIREMENT (CRITICAL): Write every question `prompt`, `hint`, `options`, and `explanation` in clear, natural Hindi (Devanagari script). CRITICAL: Keep `targetUnitId` copied strictly verbatim from the SVG unit list below so clickable map grading remains exact.'
+      : 'LANGUAGE: Write all question prompts, hints, options, and explanations in clear English.',
+    'You generate accurate, exam-grade interactive Geography/History/Polity quiz questions strictly matching the requested topic for NCERT Classes 7-12, UPSC Prelims, SSC, and NDA/CDS.',
+    `Target region: "${params.regionId}" (${regionName}).`,
+    `Exact topic requested: "${params.focus}".`,
+    'Strict Rules:',
+    `- Generate ${wantMap ? `${targetCount} mapQuestions` : '0 mapQuestions (empty array)'} and ${wantMcq ? `${targetCount} mcqQuestions` : '0 mcqQuestions (empty array)'}.`,
+    '- Every single question must stay strictly on the exact requested topic (no generic filler).',
+    '- For mapQuestions: copy targetUnitId verbatim from the clickable SVG units list below. Never mention the answer unit name in prompt or hint.',
+    '- For mcqQuestions: provide exactly 4 distinct options and the exact 0-based correctIndex (0..3).',
+    '- Keep all facts accurate according to NCERT textbooks and standard atlases.',
+    units.length > 0
+      ? `Clickable SVG units for "${params.regionId}" (${regionName}): ${formatUnitsForPrompt(units)}`
+      : 'No SVG units available — return empty mapQuestions.',
+  ];
+  if (params.examTrack && params.examTrack !== 'all') {
+    sysLines.push(`Exam/Class target: ${params.examTrack}.`);
+  }
+
+  const promptParts = [`Create a fresh tailored quiz set on: "${params.focus}" for ${regionName}.`];
+  if (params.excludePrompts && params.excludePrompts.length > 0) {
+    promptParts.push(
+      `Avoid repeating these already-asked prompts:\n${params.excludePrompts
+        .slice(0, 16)
+        .map((p) => `- ${p.slice(0, 140)}`)
+        .join('\n')}`,
+    );
+  }
+
+  const interaction = await createJsonInteractionWithRetry(
+    promptParts.join('\n\n'),
+    sysLines.join('\n'),
+    BESPOKE_QUESTIONS_SCHEMA,
+  );
+  const rawText = interaction.output_text?.trim();
+  if (!rawText) return { mapQuestions: [], mcqQuestions: [] };
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawText) as Record<string, unknown>;
+  } catch {
+    return { mapQuestions: [], mcqQuestions: [] };
+  }
+
+  const stamp = `${params.regionId}-${Date.now()}`;
+  const mapQuestions = wantMap
+    ? sanitizeCoachMapQuestions(parsed.mapQuestions, params.regionId, units, {
+        topic: params.focus,
+        subject: params.subject,
+        classLevel: params.classLevel,
+        idPrefix: `ai-map-${stamp}`,
+      })
+    : [];
+  const mcqQuestions = wantMcq
+    ? sanitizeCoachMcqQuestions(parsed.mcqQuestions, params.regionId, {
+        topic: params.focus,
+        subject: params.subject,
+        classLevel: params.classLevel,
+        idPrefix: `ai-mcq-${stamp}`,
+      })
+    : [];
+
+  return { mapQuestions, mcqQuestions };
+}
+
+function sendGeminiError(res: Response, err: unknown, label: string) {
+  const msg = err instanceof Error ? err.message : 'Unable to reach AI Coach.';
+  console.error(`[${label}] Gemini error:`, msg);
+  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+    res.status(502).json({
+      error: 'Could not connect to the AI Coach. Please verify your API key in Settings > Secrets.',
+    });
+    return;
+  }
+  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
+    res.status(429).json({
+      error: 'AI Coach is temporarily busy (rate limit reached). Please wait a few seconds and retry.',
+    });
+    return;
+  }
+  res.status(502).json({
+    error: 'The AI Coach could not complete your request right now. Please try again.',
+  });
+}
+
+const billingStore = new BillingStore();
+
+function readFirebasePublicApiKey(): string | null {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
+      return typeof parsed.apiKey === 'string' && parsed.apiKey.trim() ? parsed.apiKey.trim() : null;
+    }
+  } catch {
+    // Ignore missing config file
+  }
+  return process.env.VITE_FIREBASE_API_KEY?.trim() || null;
+}
+
+const FIREBASE_PUBLIC_API_KEY = readFirebasePublicApiKey();
+
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim().slice(0, 64);
+  }
+  return (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+}
+
+function extractBearerToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || typeof authHeader !== 'string') return null;
+  if (!authHeader.toLowerCase().startsWith('bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  return token.length > 0 ? token : null;
+}
+
+async function resolveCallerBilling(
+  req: Request,
+  cfg: ServerBillingConfig,
+): Promise<{
+  user: VerifiedFirebaseUser | null;
+  isPremium: boolean;
+  planExpiresAt: string | null;
+  planSource: 'razorpay' | 'admin' | null;
+  subjectKey: string;
+  aiDailyLimit: number;
+}> {
+  const bearer = extractBearerToken(req);
+  const user = bearer ? await verifyFirebaseIdToken(bearer, FIREBASE_PUBLIC_API_KEY) : null;
+  const ip = getClientIp(req);
+
+  let isPremium = false;
+  let planExpiresAt: string | null = null;
+  let planSource: 'razorpay' | 'admin' | null = null;
+
+  if (user) {
+    if (user.emailVerified && cfg.adminEmails.includes(user.email)) {
+      isPremium = true;
+      planSource = 'admin';
+    } else {
+      const activeSub = billingStore.getActiveSubscription(user.uid);
+      if (activeSub) {
+        isPremium = true;
+        planExpiresAt = activeSub.expiresAt;
+        planSource = activeSub.source;
+      } else {
+        const entHeader = req.headers['x-entitlement-token'];
+        const entToken = typeof entHeader === 'string' ? entHeader.trim() : null;
+        const verifiedEnt = verifyEntitlementToken(entToken, cfg.entitlementSecret, user.uid);
+        if (verifiedEnt) {
+          isPremium = true;
+          planExpiresAt = verifiedEnt.expiresAt;
+          planSource = 'razorpay';
+        }
+      }
+    }
+  }
+
+  const subjectKey = user ? `uid:${user.uid}` : `ip:${ip}`;
+  const aiDailyLimit = isPremium ? cfg.premiumAiDailyLimit : cfg.freeAiDailyLimit;
+  return { user, isPremium, planExpiresAt, planSource, subjectKey, aiDailyLimit };
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(
+    express.json({
+      limit: '128kb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    }),
+  );
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true });
+  });
+
+  // Public non-secret billing configuration (never exposes Razorpay secrets)
+  app.get('/api/billing/config', (_req: Request, res: Response) => {
+    const cfg = getServerBillingConfig();
+    res.json(toPublicBillingConfig(cfg));
+  });
+
+  // Authenticated/guest billing status + live AI quota for today (IST)
+  app.get('/api/billing/status', async (req: Request, res: Response) => {
+    const cfg = getServerBillingConfig();
+    const caller = await resolveCallerBilling(req, cfg);
+    const today = billingStore.getAiUsageToday(caller.subjectKey);
+    res.json({
+      ...toPublicBillingConfig(cfg),
+      isPremium: caller.isPremium,
+      planExpiresAt: caller.planExpiresAt,
+      planSource: caller.planSource,
+      authenticated: Boolean(caller.user),
+      aiUsedToday: today.count,
+      aiDailyLimit: caller.aiDailyLimit,
+      aiRemainingToday: Math.max(0, caller.aiDailyLimit - today.count),
+      dateKey: today.dateKey,
+    });
+  });
+
+  // Create real Razorpay order (price strictly taken from server PREMIUM_PRICE_INR)
+  app.post('/api/payments/razorpay/create-order', async (req: Request, res: Response) => {
+    const cfg = getServerBillingConfig();
+    if (!cfg.razorpayEnabled || !cfg.razorpayKeyId || !cfg.razorpayKeySecret) {
+      res.status(503).json({
+        error:
+          'Online payments are not configured yet. The site owner needs to add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings > Secrets.',
+        code: 'RAZORPAY_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const caller = await resolveCallerBilling(req, cfg);
+    if (!caller.user) {
+      res.status(401).json({
+        error: 'Please sign in with Google before purchasing AtlasQuiz Pro.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+
+    const amountPaise = cfg.priceInr * 100;
+    const receipt = `aq_${caller.user.uid.slice(0, 12)}_${Date.now().toString(36)}`;
+    const basicAuth = Buffer.from(`${cfg.razorpayKeyId}:${cfg.razorpayKeySecret}`).toString('base64');
+
+    try {
+      const rpRes = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: amountPaise,
+          currency: 'INR',
+          receipt,
+          notes: {
+            uid: caller.user.uid,
+            email: caller.user.email,
+            plan: cfg.planName,
+          },
+        }),
+      });
+
+      const rpData = (await rpRes.json().catch(() => ({}))) as {
+        id?: string;
+        amount?: number;
+        currency?: string;
+        error?: { description?: string };
+      };
+
+      if (!rpRes.ok || !rpData.id) {
+        console.error('[razorpay/create-order] Failed:', rpRes.status, rpData.error?.description);
+        res.status(502).json({
+          error: rpData.error?.description || 'Could not start Razorpay checkout right now.',
+        });
+        return;
+      }
+
+      billingStore.saveOrder({
+        orderId: rpData.id,
+        uid: caller.user.uid,
+        email: caller.user.email,
+        amountPaise,
+        priceInr: cfg.priceInr,
+        currency: 'INR',
+        createdAt: new Date().toISOString(),
+        status: 'created',
+      });
+
+      res.json({
+        orderId: rpData.id,
+        amount: amountPaise,
+        currency: 'INR',
+        keyId: cfg.razorpayKeyId,
+        priceInr: cfg.priceInr,
+        planName: cfg.planName,
+        durationDays: cfg.durationDays,
+      });
+    } catch (err) {
+      console.error('[razorpay/create-order] Network error:', err);
+      res.status(502).json({ error: 'Unable to reach Razorpay right now. Please try again.' });
+    }
+  });
+
+  // Verify Razorpay payment signature (timing-safe HMAC-SHA256) and activate Pro
+  app.post('/api/payments/razorpay/verify', async (req: Request, res: Response) => {
+    const cfg = getServerBillingConfig();
+    if (!cfg.razorpayEnabled || !cfg.razorpayKeySecret) {
+      res.status(503).json({
+        error: 'Online payments are not configured on the server.',
+        code: 'RAZORPAY_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const caller = await resolveCallerBilling(req, cfg);
+    if (!caller.user) {
+      res.status(401).json({
+        error: 'Please sign in with Google to verify your payment.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const orderId = typeof body.razorpay_order_id === 'string' ? body.razorpay_order_id.trim() : '';
+    const paymentId =
+      typeof body.razorpay_payment_id === 'string' ? body.razorpay_payment_id.trim() : '';
+    const signature =
+      typeof body.razorpay_signature === 'string' ? body.razorpay_signature.trim() : '';
+
+    if (!orderId || !paymentId || !signature) {
+      res.status(400).json({ error: 'Missing payment verification details.' });
+      return;
+    }
+
+    if (!/^order_[A-Za-z0-9]+$/.test(orderId) || !/^pay_[A-Za-z0-9]+$/.test(paymentId)) {
+      res.status(400).json({ error: 'Invalid payment identifier format.' });
+      return;
+    }
+
+    let orderPriceInr = cfg.priceInr;
+    const existingOrder = billingStore.getOrder(orderId);
+    if (existingOrder) {
+      if (existingOrder.uid !== caller.user.uid) {
+        res.status(403).json({ error: 'Payment order does not match your account.' });
+        return;
+      }
+      orderPriceInr = existingOrder.priceInr;
+    } else if (cfg.razorpayKeyId) {
+      // Resilience across container restarts / scale-out: verify order ownership directly with Razorpay
+      try {
+        const basicAuth = Buffer.from(`${cfg.razorpayKeyId}:${cfg.razorpayKeySecret}`).toString('base64');
+        const rpOrderRes = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}`, {
+          headers: { Authorization: `Basic ${basicAuth}` },
+        });
+        if (!rpOrderRes.ok) {
+          res.status(403).json({ error: 'Could not verify this payment order with Razorpay.' });
+          return;
+        }
+        const rpOrder = (await rpOrderRes.json()) as {
+          amount?: number;
+          notes?: { uid?: string };
+        };
+        if (rpOrder.notes?.uid !== caller.user.uid) {
+          res.status(403).json({ error: 'Payment order does not match your account.' });
+          return;
+        }
+        if (typeof rpOrder.amount === 'number' && rpOrder.amount >= 100) {
+          orderPriceInr = Math.round(rpOrder.amount / 100);
+        }
+      } catch (err) {
+        console.error('[razorpay/verify] Order lookup failed:', err);
+        res.status(502).json({ error: 'Unable to confirm payment order right now. Please retry.' });
+        return;
+      }
+    } else {
+      res.status(403).json({ error: 'Payment order does not match your account.' });
+      return;
+    }
+
+    const valid = verifyRazorpaySignature(orderId, paymentId, signature, cfg.razorpayKeySecret);
+    if (!valid) {
+      res.status(400).json({ error: 'Payment signature verification failed.' });
+      return;
+    }
+
+    const sub = billingStore.markOrderPaidAndActivateSubscription({
+      orderId,
+      paymentId,
+      uid: caller.user.uid,
+      email: caller.user.email,
+      planName: cfg.planName,
+      priceInr: orderPriceInr,
+      durationDays: cfg.durationDays,
+    });
+
+    const entitlementToken = signEntitlementToken(
+      {
+        uid: sub.uid,
+        expiresAt: sub.expiresAt,
+        orderId: sub.orderId,
+        iat: Date.now(),
+      },
+      cfg.entitlementSecret,
+    );
+
+    const today = billingStore.getAiUsageToday(`uid:${sub.uid}`);
+    res.json({
+      verified: true,
+      isPremium: true,
+      planName: sub.planName,
+      priceInr: sub.priceInr,
+      orderId: sub.orderId,
+      paymentId: sub.paymentId,
+      planExpiresAt: sub.expiresAt,
+      planSource: 'razorpay',
+      entitlementToken,
+      aiUsedToday: today.count,
+      aiDailyLimit: cfg.premiumAiDailyLimit,
+      aiRemainingToday: Math.max(0, cfg.premiumAiDailyLimit - today.count),
+      dateKey: today.dateKey,
+    });
+  });
+
+  // Optional Razorpay webhook endpoint (verifies x-razorpay-signature against raw body)
+  app.post('/api/payments/razorpay/webhook', async (req: Request, res: Response) => {
+    const cfg = getServerBillingConfig();
+    if (!cfg.razorpayWebhookSecret) {
+      res.status(503).json({ error: 'Webhook secret not configured.' });
+      return;
+    }
+    const sigHeader = req.headers['x-razorpay-signature'];
+    const signature = typeof sigHeader === 'string' ? sigHeader : '';
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+    if (!rawBody || !verifyRazorpayWebhookSignature(rawBody, signature, cfg.razorpayWebhookSecret)) {
+      res.status(400).json({ error: 'Invalid webhook signature.' });
+      return;
+    }
+
+    const payload = (req.body ?? {}) as {
+      event?: string;
+      payload?: { payment?: { entity?: { id?: string; order_id?: string; email?: string } } };
+    };
+    if (payload.event === 'payment.captured' || payload.event === 'order.paid') {
+      const entity = payload.payload?.payment?.entity;
+      const orderId = entity?.order_id;
+      const paymentId = entity?.id;
+      if (orderId && paymentId) {
+        const order = billingStore.getOrder(orderId);
+        if (order) {
+          billingStore.markOrderPaidAndActivateSubscription({
+            orderId,
+            paymentId,
+            uid: order.uid,
+            email: order.email || entity?.email || '',
+            planName: cfg.planName,
+            priceInr: order.priceInr,
+            durationDays: cfg.durationDays,
+          });
+        } else if (cfg.razorpayKeyId && cfg.razorpayKeySecret && /^order_[A-Za-z0-9]+$/.test(orderId)) {
+          // Resilience across container restarts: look up order notes.uid from Razorpay
+          try {
+            const basicAuth = Buffer.from(`${cfg.razorpayKeyId}:${cfg.razorpayKeySecret}`).toString('base64');
+            const rpOrderRes = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}`, {
+              headers: { Authorization: `Basic ${basicAuth}` },
+            });
+            if (rpOrderRes.ok) {
+              const rpOrder = (await rpOrderRes.json()) as {
+                amount?: number;
+                notes?: { uid?: string; email?: string };
+              };
+              const uid = typeof rpOrder.notes?.uid === 'string' ? rpOrder.notes.uid.trim() : '';
+              if (uid) {
+                const priceInr =
+                  typeof rpOrder.amount === 'number' && rpOrder.amount >= 100
+                    ? Math.round(rpOrder.amount / 100)
+                    : cfg.priceInr;
+                billingStore.markOrderPaidAndActivateSubscription({
+                  orderId,
+                  paymentId,
+                  uid,
+                  email: rpOrder.notes?.email || entity?.email || '',
+                  planName: cfg.planName,
+                  priceInr,
+                  durationDays: cfg.durationDays,
+                });
+              }
+            }
+          } catch (err) {
+            console.error('[razorpay/webhook] Order lookup failed:', err);
+          }
+        }
+      }
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/coach', async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'The AI Coach service is not configured yet. Please check Settings > Secrets.',
+      });
+      return;
+    }
+
+    const ip = getClientIp(req);
+    if (!billingStore.checkBurstRateLimit(ip, 20)) {
+      res.status(429).json({
+        error: 'Too many requests in a minute. Please wait a moment and try again.',
+        code: 'RATE_LIMIT',
+      });
+      return;
+    }
+
+    const cfg = getServerBillingConfig();
+    const caller = await resolveCallerBilling(req, cfg);
+    if (!caller.user) {
+      res.status(401).json({
+        error: 'Please sign in with Google to use the AI Coach.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const messages = sanitizeMessages(body.messages);
+    if (messages.length === 0 || messages[messages.length - 1].role !== 'user') {
+      res.status(400).json({ error: 'Please send a student message for the AI Coach.' });
+      return;
+    }
+
+    const quota = billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
+    if (!quota.allowed) {
+      res.status(429).json({
+        error: caller.isPremium
+          ? `You have reached today's AI Coach limit (${quota.dailyLimit} prompts). Your quota resets at midnight IST.`
+          : `You have used all ${quota.dailyLimit} free AI Coach prompts for today. Upgrade to AtlasQuiz Pro (₹${cfg.priceInr}/month) for ${cfg.premiumAiDailyLimit} daily prompts, all 45 maps, and detailed analytics.`,
+        code: 'AI_LIMIT_REACHED',
+        aiUsedToday: quota.usedToday,
+        aiDailyLimit: quota.dailyLimit,
+        aiRemainingToday: 0,
+        isPremium: caller.isPremium,
+        upgradeAvailable: !caller.isPremium,
+        dateKey: quota.dateKey,
+      });
+      return;
+    }
+
+    const usageMeta = {
+      dateKey: quota.dateKey,
+      aiUsedToday: quota.usedToday,
+      aiDailyLimit: quota.dailyLimit,
+      aiRemainingToday: quota.remainingToday,
+      isPremium: caller.isPremium,
+    };
+
+    const latestUserMessage = messages[messages.length - 1].content;
+    const activeRegionId =
+      typeof body.activeRegionId === 'string' && REGION_BY_ID[body.activeRegionId]
+        ? body.activeRegionId
+        : 'india';
+    const candidateRegionId = detectRegionFromText(latestUserMessage, activeRegionId);
+    const candidateUnits = await getRegionUnits(candidateRegionId);
+
+    const studentContext =
+      typeof body.studentContext === 'string' ? body.studentContext.trim().slice(0, 500) : undefined;
+    const activeQuestion =
+      typeof body.activeQuestion === 'string' ? body.activeQuestion.trim().slice(0, 800) : undefined;
+    const language: 'en' | 'hi' = body.language === 'hi' ? 'hi' : 'en';
+
+    const transcript = messages
+      .map((m) => `${m.role === 'user' ? 'Student' : 'Coach'}: ${m.content}`)
+      .join('\n\n');
+
+    try {
+      const interaction = await createJsonInteractionWithRetry(
+        transcript,
+        buildSystemInstruction(candidateRegionId, candidateUnits, studentContext, activeQuestion, language),
+        COACH_RESPONSE_SCHEMA,
+      );
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
+        res.status(502).json({ error: 'The AI Coach returned an empty response. Please try again.' });
+        return;
+      }
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        res.json({
+          reply: rawText.slice(0, 1200),
+          followUps:
+            language === 'hi'
+              ? ['इसका लाइव मैप क्विज़ शुरू करें', '10 प्रश्नों का MCQ अभ्यास दें']
+              : ['Quiz me on this on the live map', 'Start a 10-question MCQ drill'],
+          usage: usageMeta,
+        });
+        return;
+      }
+
+      const reply =
+        typeof parsed.reply === 'string' && parsed.reply.trim().length > 0
+          ? parsed.reply.trim()
+          : language === 'hi'
+            ? 'आइए इस विषय का अभ्यास तुरंत शुरू करते हैं।'
+            : 'Let’s practice this topic together right away.';
+
+      const conceptCard = sanitizeCoachConceptCard(parsed.conceptCard);
+      const sessionPlan = sanitizeCoachSessionPlan(parsed.sessionPlan);
+      const followUps = Array.isArray(parsed.followUps)
+        ? parsed.followUps
+            .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+            .map((f) => f.trim().slice(0, 90))
+            .slice(0, 3)
+        : [];
+
+      if (sessionPlan) {
+        const planRegionId = sessionPlan.regionId;
+        const planUnits =
+          planRegionId === candidateRegionId
+            ? candidateUnits
+            : await getRegionUnits(planRegionId);
+        const focusLabel =
+          sessionPlan.customFocus ||
+          (sessionPlan.topic !== 'all' ? sessionPlan.topic : sessionPlan.title);
+        const classLevel: ClassLevel = sessionPlan.examTrack.startsWith('class-')
+          ? (Number(sessionPlan.examTrack.replace('class-', '')) as ClassLevel)
+          : 10;
+        const stamp = `${planRegionId}-${Date.now()}`;
+
+        let customMapQuestions = sanitizeCoachMapQuestions(
+          parsed.customMapQuestions,
+          planRegionId,
+          planUnits,
+          {
+            topic: focusLabel,
+            subject: sessionPlan.subject === 'all' ? 'Geography' : sessionPlan.subject,
+            classLevel,
+            idPrefix: `ai-map-${stamp}`,
+          },
+        );
+        let customMcqQuestions = sanitizeCoachMcqQuestions(
+          parsed.customMcqQuestions,
+          planRegionId,
+          {
+            topic: focusLabel,
+            subject: sessionPlan.subject === 'all' ? 'Geography' : sessionPlan.subject,
+            classLevel,
+            idPrefix: `ai-mcq-${stamp}`,
+          },
+        );
+
+        // Safety net: if Gemini switched region mid-turn or didn't supply enough valid questions
+        // for the active mode, run one focused generation pass against the exact target SVG units.
+        const needMap = sessionPlan.mode === 'map' && customMapQuestions.length < 3;
+        const needMcq = sessionPlan.mode === 'mcq' && customMcqQuestions.length < 3;
+        if (needMap || needMcq) {
+          try {
+            const regen = await generateBespokeQuestionsForRegion({
+              regionId: planRegionId,
+              focus: focusLabel,
+              mode: needMap && needMcq ? 'both' : needMap ? 'map' : 'mcq',
+              count: Math.min(10, Math.max(5, sessionPlan.desiredCount)),
+              subject: sessionPlan.subject === 'all' ? 'Geography' : sessionPlan.subject,
+              classLevel,
+              examTrack: sessionPlan.examTrack,
+              language,
+            });
+            if (regen.mapQuestions.length > customMapQuestions.length) {
+              customMapQuestions = regen.mapQuestions;
+            }
+            if (regen.mcqQuestions.length > customMcqQuestions.length) {
+              customMcqQuestions = regen.mcqQuestions;
+            }
+          } catch (regenErr) {
+            console.error('[/api/coach] Bespoke regeneration fallback failed:', regenErr);
+          }
+        }
+
+        if (customMapQuestions.length > 0) {
+          sessionPlan.customMapQuestions = customMapQuestions;
+        }
+        if (customMcqQuestions.length > 0) {
+          sessionPlan.customMcqQuestions = customMcqQuestions;
+        }
+        if (!sessionPlan.customFocus && focusLabel) {
+          sessionPlan.customFocus = focusLabel;
+        }
+      }
+
+      res.json({
+        reply,
+        ...(conceptCard ? { conceptCard } : {}),
+        ...(sessionPlan ? { sessionPlan } : {}),
+        followUps,
+        usage: usageMeta,
+      });
+    } catch (err) {
+      billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
+      sendGeminiError(res, err, '/api/coach');
+    }
+  });
+
+  app.post('/api/coach/generate-questions', async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'The AI Coach service is not configured yet. Please check Settings > Secrets.',
+      });
+      return;
+    }
+
+    const ip = getClientIp(req);
+    if (!billingStore.checkBurstRateLimit(ip, 20)) {
+      res.status(429).json({
+        error: 'Too many requests in a minute. Please wait a moment and try again.',
+        code: 'RATE_LIMIT',
+      });
+      return;
+    }
+
+    const cfg = getServerBillingConfig();
+    const caller = await resolveCallerBilling(req, cfg);
+    if (!caller.user) {
+      res.status(401).json({
+        error: 'Please sign in with Google to generate AI questions.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const regionId = normalizeCoachRegionId(body.regionId);
+    const focus =
+      typeof body.focus === 'string' && body.focus.trim().length >= 2
+        ? body.focus.trim().slice(0, 140)
+        : '';
+    if (!focus) {
+      res.status(400).json({ error: 'Please specify a study topic to generate questions for.' });
+      return;
+    }
+
+    const quota = billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
+    if (!quota.allowed) {
+      res.status(429).json({
+        error: caller.isPremium
+          ? `You have reached today's AI Coach limit (${quota.dailyLimit} prompts). Your quota resets at midnight IST.`
+          : `You have used all ${quota.dailyLimit} free AI Coach prompts for today. Upgrade to AtlasQuiz Pro (₹${cfg.priceInr}/month) for ${cfg.premiumAiDailyLimit} daily prompts, all 45 maps, and detailed analytics.`,
+        code: 'AI_LIMIT_REACHED',
+        aiUsedToday: quota.usedToday,
+        aiDailyLimit: quota.dailyLimit,
+        aiRemainingToday: 0,
+        isPremium: caller.isPremium,
+        upgradeAvailable: !caller.isPremium,
+        dateKey: quota.dateKey,
+      });
+      return;
+    }
+
+    const mode: 'map' | 'mcq' | 'both' =
+      body.mode === 'map' || body.mode === 'mcq' ? body.mode : 'both';
+    const rawCount = Number(body.count);
+    const count = Number.isFinite(rawCount) ? Math.max(4, Math.min(10, Math.round(rawCount))) : 8;
+    const examTrack = typeof body.examTrack === 'string' ? body.examTrack.trim() : 'all';
+    const classLevel: ClassLevel = examTrack.startsWith('class-')
+      ? (Number(examTrack.replace('class-', '')) as ClassLevel)
+      : 10;
+    const language: 'en' | 'hi' = body.language === 'hi' ? 'hi' : 'en';
+    const excludePrompts = Array.isArray(body.excludePrompts)
+      ? body.excludePrompts
+          .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+          .slice(0, 20)
+      : [];
+
+    try {
+      const result = await generateBespokeQuestionsForRegion({
+        regionId,
+        focus,
+        mode,
+        count,
+        examTrack,
+        classLevel,
+        excludePrompts,
+        language,
+      });
+      res.json({
+        focus,
+        regionId,
+        mapQuestions: result.mapQuestions,
+        mcqQuestions: result.mcqQuestions,
+        usage: {
+          dateKey: quota.dateKey,
+          aiUsedToday: quota.usedToday,
+          aiDailyLimit: quota.dailyLimit,
+          aiRemainingToday: quota.remainingToday,
+          isPremium: caller.isPremium,
+        },
+      });
+    } catch (err) {
+      billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
+      sendGeminiError(res, err, '/api/coach/generate-questions');
+    }
+  });
+
+  // Persistent platform-wide Hindi question translation cache so each question
+  // is translated at most once across all students (does NOT consume AI Coach quota).
+  const hiCacheDir = path.resolve(__dirname, '.data');
+  const hiCacheFile = path.join(hiCacheDir, 'hi-question-cache.json');
+  const hiQuestionCache = new Map<string, Record<string, unknown>>();
+  try {
+    if (fs.existsSync(hiCacheFile)) {
+      const loaded = JSON.parse(fs.readFileSync(hiCacheFile, 'utf8')) as Record<string, Record<string, unknown>>;
+      if (loaded && typeof loaded === 'object') {
+        for (const [k, v] of Object.entries(loaded)) {
+          if (v && typeof v === 'object' && typeof v.prompt === 'string') {
+            hiQuestionCache.set(k, v);
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore unreadable cache file on startup
+  }
+
+  let hiCacheFlushTimer: NodeJS.Timeout | null = null;
+  function scheduleHiCacheFlush() {
+    if (hiCacheFlushTimer) return;
+    hiCacheFlushTimer = setTimeout(() => {
+      hiCacheFlushTimer = null;
+      try {
+        fs.mkdirSync(hiCacheDir, { recursive: true });
+        const obj: Record<string, Record<string, unknown>> = {};
+        for (const [k, v] of hiQuestionCache.entries()) {
+          obj[k] = v;
+        }
+        const tmp = `${hiCacheFile}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(obj), 'utf8');
+        fs.renameSync(tmp, hiCacheFile);
+      } catch (err) {
+        console.error('[translate-cache] Failed to persist cache:', err);
+      }
+    }, 600);
+  }
+
+  const TRANSLATE_QUESTIONS_SCHEMA = {
+    type: 'object',
+    properties: {
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            key: { type: 'string' },
+            prompt: { type: 'string' },
+            hint: { type: 'string' },
+            explanation: { type: 'string' },
+            topic: { type: 'string' },
+            sourceLabel: { type: 'string' },
+            targetName: { type: 'string' },
+            options: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  text: { type: 'string' },
+                },
+                required: ['id', 'text'],
+              },
+            },
+          },
+          required: ['key', 'prompt', 'hint', 'explanation'],
+        },
+      },
+    },
+    required: ['items'],
+  };
+
+  app.post('/api/translate-questions', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawQuestions = Array.isArray(body.questions) ? body.questions : [];
+    const targetLang = body.targetLang === 'hi' ? 'hi' : 'en';
+
+    if (targetLang !== 'hi' || rawQuestions.length === 0) {
+      res.json({ translations: {} });
+      return;
+    }
+
+    const ip = getClientIp(req);
+    if (!billingStore.checkBurstRateLimit(ip, 35)) {
+      res.status(429).json({
+        error: 'Too many translation requests in a minute. Please pause briefly.',
+        code: 'RATE_LIMIT',
+      });
+      return;
+    }
+
+    const cfg = getServerBillingConfig();
+    const caller = await resolveCallerBilling(req, cfg);
+    if (!caller.user) {
+      res.status(401).json({
+        error: 'Please sign in with Google to translate quiz questions.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+
+    const sanitized = rawQuestions
+      .slice(0, 25)
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const key = typeof rec.key === 'string' ? rec.key.trim().slice(0, 140) : '';
+        const prompt = typeof rec.prompt === 'string' ? rec.prompt.trim().slice(0, 700) : '';
+        const hint = typeof rec.hint === 'string' ? rec.hint.trim().slice(0, 500) : '';
+        const explanation =
+          typeof rec.explanation === 'string' ? rec.explanation.trim().slice(0, 900) : '';
+        if (!key || !prompt) return null;
+        const out: Record<string, unknown> = { key, prompt, hint, explanation };
+        if (typeof rec.topic === 'string' && rec.topic.trim()) {
+          out.topic = rec.topic.trim().slice(0, 120);
+        }
+        if (typeof rec.sourceLabel === 'string' && rec.sourceLabel.trim()) {
+          out.sourceLabel = rec.sourceLabel.trim().slice(0, 100);
+        }
+        if (typeof rec.targetName === 'string' && rec.targetName.trim()) {
+          out.targetName = rec.targetName.trim().slice(0, 120);
+        }
+        if (Array.isArray(rec.options)) {
+          out.options = rec.options
+            .slice(0, 6)
+            .filter(
+              (o): o is { id: string; text: string } =>
+                Boolean(o) &&
+                typeof (o as { id?: unknown }).id === 'string' &&
+                typeof (o as { text?: unknown }).text === 'string',
+            )
+            .map((o) => ({
+              id: o.id.slice(0, 16),
+              text: o.text.trim().slice(0, 240),
+            }));
+        }
+        return out;
+      })
+      .filter((x): x is Record<string, unknown> => x !== null);
+
+    const translations: Record<string, Record<string, unknown>> = {};
+    const uncached: Record<string, unknown>[] = [];
+    for (const q of sanitized) {
+      const k = q.key as string;
+      const hit = hiQuestionCache.get(k);
+      if (hit) {
+        translations[k] = hit;
+      } else {
+        uncached.push(q);
+      }
+    }
+
+    if (uncached.length === 0) {
+      res.json({ translations, cached: true });
+      return;
+    }
+
+    if (!process.env.GEMINI_API_KEY) {
+      res.json({ translations, cached: false });
+      return;
+    }
+
+    try {
+      const sys = [
+        'You are an expert NCERT Geography, History, and Civics translator for Indian school & competitive exam students.',
+        'Translate every provided quiz question into crisp, natural, exam-accurate Hindi (Devanagari script).',
+        'STRICT RULES:',
+        '- Copy each item `key` and every option `id` EXACTLY verbatim without changing them.',
+        '- Translate `prompt`, `hint`, `explanation`, `topic`, `targetName` (if present), and each option `text` (if present) into clear Devanagari Hindi.',
+        '- Keep standard acronyms/years/exam codes (NCERT, UPSC, SSC, NDA, PYQ, 1857, km, °N, °E) intact when natural.',
+        '- Keep geographical names accurate in standard Hindi (e.g., Rajasthan -> राजस्थान, Panaji -> पणजी, North Goa -> उत्तरी गोवा, Ganga -> गंगा, Tropic of Cancer -> कर्क रेखा).',
+        '- Never reveal the answer inside `prompt` or `hint` if it was not already revealed.',
+      ].join('\n');
+
+      const interaction = await createJsonInteractionWithRetry(
+        JSON.stringify({ items: uncached }),
+        sys,
+        TRANSLATE_QUESTIONS_SCHEMA,
+        1,
+      );
+      const rawText = interaction.output_text?.trim();
+      if (rawText) {
+        const parsed = JSON.parse(rawText) as { items?: Array<Record<string, unknown>> };
+        const items = Array.isArray(parsed.items) ? parsed.items : [];
+        let added = 0;
+        const allowedKeys = new Set(uncached.map((u) => u.key as string));
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          const k = typeof item.key === 'string' ? item.key.trim() : '';
+          const prompt = typeof item.prompt === 'string' ? item.prompt.trim() : '';
+          if (!k || !prompt || !allowedKeys.has(k)) continue;
+          const clean: Record<string, unknown> = {
+            prompt,
+            hint: typeof item.hint === 'string' ? item.hint.trim() : '',
+            explanation: typeof item.explanation === 'string' ? item.explanation.trim() : '',
+          };
+          if (typeof item.topic === 'string' && item.topic.trim()) {
+            clean.topic = item.topic.trim();
+          }
+          if (typeof item.sourceLabel === 'string' && item.sourceLabel.trim()) {
+            clean.sourceLabel = item.sourceLabel.trim();
+          }
+          if (typeof item.targetName === 'string' && item.targetName.trim()) {
+            clean.targetName = item.targetName.trim();
+          }
+          if (Array.isArray(item.options)) {
+            clean.options = item.options
+              .filter(
+                (o): o is { id: string; text: string } =>
+                  Boolean(o) &&
+                  typeof (o as { id?: unknown }).id === 'string' &&
+                  typeof (o as { text?: unknown }).text === 'string' &&
+                  (o as { text: string }).text.trim().length > 0,
+              )
+              .map((o) => ({ id: o.id, text: o.text.trim() }));
+          }
+          hiQuestionCache.set(k, clean);
+          translations[k] = clean;
+          added += 1;
+        }
+        if (added > 0) {
+          scheduleHiCacheFlush();
+        }
+      }
+      res.json({ translations, cached: false });
+    } catch (err) {
+      console.error('[/api/translate-questions] Error:', err instanceof Error ? err.message : err);
+      res.json({ translations, cached: false });
+    }
+  });
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false, ws: false },
+      appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req: Request, res: Response, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) return next();
+        const code = result.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled */',
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return;',
+          );
+        res.type('application/javascript').send(code);
+      } catch {
+        next();
+      }
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build output missing. Run npm run build first.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`AtlasQuiz server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});
