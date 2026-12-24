@@ -288,9 +288,22 @@ export async function verifyFirebaseIdToken(
     const user = data.users?.[0];
     if (!user?.localId) return null;
     const providers = Array.isArray(user.providerUserInfo) ? user.providerUserInfo : [];
-    const signInProvider = providers.some((p) => p.providerId === 'google.com')
+    let signInProvider = providers.some((p) => p.providerId === 'google.com')
       ? 'google.com'
       : (providers[0]?.providerId ?? '');
+    if (!signInProvider) {
+      try {
+        const payloadPart = idToken.split('.')[1];
+        if (payloadPart) {
+          const payload = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8')) as {
+            firebase?: { sign_in_provider?: string };
+          };
+          signInProvider = payload.firebase?.sign_in_provider ?? '';
+        }
+      } catch {
+        signInProvider = '';
+      }
+    }
     const verified: VerifiedFirebaseUser = {
       uid: user.localId,
       email: (user.email ?? '').toLowerCase(),

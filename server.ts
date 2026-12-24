@@ -32,7 +32,7 @@ import {
   type ServerBillingConfig,
   type VerifiedFirebaseUser,
 } from './src/utils/serverBilling';
-import { writeCloudBillingSubscription } from './src/utils/firebaseAdmin';
+import { getAdminFirestore, writeCloudBillingSubscription } from './src/utils/firebaseAdmin';
 import { buildQuestionCacheKey } from './src/utils/questionTranslation';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -589,6 +589,9 @@ async function startServer() {
   getServerBillingConfig();
   if (process.env.NODE_ENV === 'production') {
     billingStore.assertWritable();
+    if (!getAdminFirestore()) {
+      throw new Error('FIREBASE_SERVICE_ACCOUNT is required in production so billing documents can be written server-side.');
+    }
   }
   const app = express();
   if (process.env.TRUST_PROXY === '1') {
@@ -1495,7 +1498,18 @@ async function startServer() {
       return;
     }
 
+    const translateLimit = caller.isPremium ? 80 : 30;
+    const translateQuota = billingStore.consumeAiQuota(`tr:${caller.user.uid}`, translateLimit);
+    if (!translateQuota.allowed) {
+      res.status(429).json({
+        error: 'Daily translation limit reached. Cached Hindi questions still work. Try again after midnight IST.',
+        code: 'TRANSLATE_LIMIT_REACHED',
+      });
+      return;
+    }
+
     if (!process.env.GEMINI_API_KEY) {
+      billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
       res.json({ translations, cached: false });
       return;
     }
@@ -1564,10 +1578,24 @@ async function startServer() {
       }
       res.json({ translations, cached: false });
     } catch (err) {
+      billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
       console.error('[/api/translate-questions] Error:', err instanceof Error ? err.message : err);
       res.json({ translations, cached: false });
     }
   });
+
+  const sendLegalPage = (fileName: string) => (_req: Request, res: Response) => {
+    const filePath = path.resolve(__dirname, isProd ? 'dist' : 'public', fileName);
+    if (fs.existsSync(filePath)) {
+      res.sendFile(filePath);
+      return;
+    }
+    res.status(404).send('Page not found.');
+  };
+  app.get('/privacy', sendLegalPage('privacy.html'));
+  app.get('/terms', sendLegalPage('terms.html'));
+  app.get('/refund', sendLegalPage('refund.html'));
+  app.get('/delete-account', sendLegalPage('delete-account.html'));
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

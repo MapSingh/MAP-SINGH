@@ -306,7 +306,7 @@ export async function deleteAllUserCloudData(userId: string): Promise<void> {
   const attemptsPath = `users/${userId}/attempts`;
   try {
     // Delete every attempt page until the collection is empty.
-    for (let page = 0; page < 50; page++) {
+    for (;;) {
       const q = query(collection(db, attemptsPath), where('userId', '==', userId), limit(200));
       const snap = await getDocs(q);
       if (snap.empty) break;
@@ -315,7 +315,6 @@ export async function deleteAllUserCloudData(userId: string): Promise<void> {
         batch.delete(d.ref);
       }
       await batch.commit();
-      if (snap.size < 200) break;
     }
 
     // Delete billing token doc if present
