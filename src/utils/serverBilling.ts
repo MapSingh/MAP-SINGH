@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sql, usesDatabase } from '../lib/db';
 import {
   DEFAULT_FREE_AI_DAILY_LIMIT,
   DEFAULT_FREE_MAP_LIMIT,
@@ -342,38 +343,76 @@ export function isEligibleStudent(user: VerifiedFirebaseUser | null): user is Ve
 // Persistent JSON billing/quota store (falls back cleanly to in-memory if FS is read-only)
 export class BillingStore {
   private readonly filePath: string;
+  private readonly useDatabase: boolean;
   private data: BillingStoreData;
   private burstWindows = new Map<string, number[]>();
 
   constructor(storeDir?: string) {
     const dir = storeDir ?? process.env.BILLING_STORE_PATH?.trim() ?? path.resolve(process.cwd(), '.data');
     this.filePath = path.join(dir, 'billing-store.json');
-    this.data = this.load();
+    this.useDatabase = !storeDir && usesDatabase();
+    this.data = this.emptyData();
+    if (!this.useDatabase) {
+      this.data = this.loadFile();
+    }
   }
 
-  private load(): BillingStoreData {
+  async hydrate(): Promise<void> {
+    if (this.useDatabase) {
+      this.data = await this.loadDatabase();
+    }
+  }
+
+  private emptyData(): BillingStoreData {
+    return { subscriptions: {}, orders: {}, aiUsage: {}, processedPayments: {} };
+  }
+
+  private normalize(parsed: Partial<BillingStoreData> | null | undefined): BillingStoreData {
+    return {
+      subscriptions: parsed?.subscriptions ?? {},
+      orders: parsed?.orders ?? {},
+      aiUsage: parsed?.aiUsage ?? {},
+      processedPayments: parsed?.processedPayments ?? {},
+    };
+  }
+
+  private loadFile(): BillingStoreData {
     try {
       if (fs.existsSync(this.filePath)) {
         const raw = fs.readFileSync(this.filePath, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<BillingStoreData>;
-        return {
-          subscriptions: parsed.subscriptions ?? {},
-          orders: parsed.orders ?? {},
-          aiUsage: parsed.aiUsage ?? {},
-          processedPayments: parsed.processedPayments ?? {},
-        };
+        return this.normalize(JSON.parse(raw) as Partial<BillingStoreData>);
       }
     } catch {
       // Corrupt or unreadable file — start fresh in memory
     }
-    return { subscriptions: {}, orders: {}, aiUsage: {}, processedPayments: {} };
+    return this.emptyData();
   }
 
-  private reload(): void {
-    this.data = this.load();
+  private async loadDatabase(): Promise<BillingStoreData> {
+    const rows = await sql<{ payload: BillingStoreData | string }>(
+      'select payload from billing_state where id = $1',
+      ['default'],
+    );
+    const payload = rows[0]?.payload;
+    if (!payload) return this.emptyData();
+    const parsed = typeof payload === 'string' ? (JSON.parse(payload) as Partial<BillingStoreData>) : payload;
+    return this.normalize(parsed);
   }
 
-  private persist(): void {
+  private async reload(): Promise<void> {
+    this.data = this.useDatabase ? await this.loadDatabase() : this.loadFile();
+  }
+
+  private async persist(): Promise<void> {
+    if (this.useDatabase) {
+      await sql(
+        `insert into billing_state (id, payload, updated_at)
+         values ($1, $2::jsonb, now())
+         on conflict (id) do update set payload = excluded.payload, updated_at = now()`,
+        ['default', JSON.stringify(this.data)],
+      );
+      return;
+    }
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.${process.pid}.tmp`;
     const fd = fs.openSync(tmp, 'w');
@@ -386,25 +425,30 @@ export class BillingStore {
     fs.renameSync(tmp, this.filePath);
   }
 
-  assertWritable(): void {
+  async assertWritable(): Promise<void> {
+    if (this.useDatabase) {
+      await this.hydrate();
+      await sql('select 1');
+      return;
+    }
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const probe = `${this.filePath}.probe`;
     fs.writeFileSync(probe, 'ok', 'utf8');
     fs.unlinkSync(probe);
   }
 
-  saveOrder(order: PaymentOrderRecord): void {
-    this.reload();
+  async saveOrder(order: PaymentOrderRecord): Promise<void> {
+    await this.reload();
     this.data.orders[order.orderId] = order;
-    this.persist();
+    await this.persist();
   }
 
-  getOrder(orderId: string): PaymentOrderRecord | null {
-    this.reload();
+  async getOrder(orderId: string): Promise<PaymentOrderRecord | null> {
+    await this.reload();
     return this.data.orders[orderId] ?? null;
   }
 
-  markOrderPaidAndActivateSubscription(params: {
+  async markOrderPaidAndActivateSubscription(params: {
     orderId: string;
     paymentId: string;
     uid: string;
@@ -413,8 +457,8 @@ export class BillingStore {
     priceInr: number;
     durationDays: number;
     now?: Date;
-  }): SubscriptionRecord {
-    this.reload();
+  }): Promise<SubscriptionRecord> {
+    await this.reload();
     const now = params.now ?? new Date();
     const existingOrder = this.data.orders[params.orderId];
     const processed = this.data.processedPayments[params.paymentId];
@@ -461,20 +505,20 @@ export class BillingStore {
       activatedAt: now.toISOString(),
     };
 
-    this.persist();
+    await this.persist();
     return sub;
   }
 
-  getActiveSubscription(uid: string, nowMs: number = Date.now()): SubscriptionRecord | null {
-    this.reload();
+  async getActiveSubscription(uid: string, nowMs: number = Date.now()): Promise<SubscriptionRecord | null> {
+    await this.reload();
     const sub = this.data.subscriptions[uid];
     if (!sub) return null;
     if (Date.parse(sub.expiresAt) <= nowMs) return null;
     return sub;
   }
 
-  getAiUsageToday(subjectKey: string, now: Date = new Date()): { dateKey: string; count: number } {
-    this.reload();
+  async getAiUsageToday(subjectKey: string, now: Date = new Date()): Promise<{ dateKey: string; count: number }> {
+    await this.reload();
     const dateKey = getIstDateKey(now);
     const entry = this.data.aiUsage[subjectKey];
     if (!entry || entry.dateKey !== dateKey) {
@@ -483,20 +527,20 @@ export class BillingStore {
     return { dateKey, count: Math.max(0, entry.count) };
   }
 
-  consumeAiQuota(
+  async consumeAiQuota(
     subjectKey: string,
     dailyLimit: number,
     now: Date = new Date(),
-  ): {
+  ): Promise<{
     allowed: boolean;
     dateKey: string;
     usedToday: number;
     dailyLimit: number;
     remainingToday: number;
-  } {
-    this.reload();
+  }> {
+    await this.reload();
     const dateKey = getIstDateKey(now);
-    const current = this.getAiUsageToday(subjectKey, now);
+    const current = await this.getAiUsageToday(subjectKey, now);
     if (current.count >= dailyLimit) {
       return {
         allowed: false,
@@ -518,7 +562,7 @@ export class BillingStore {
         }
       }
     }
-    this.persist();
+    await this.persist();
     return {
       allowed: true,
       dateKey,
@@ -528,19 +572,19 @@ export class BillingStore {
     };
   }
 
-  refundAiQuota(subjectKey: string, dateKey: string): void {
-    this.reload();
+  async refundAiQuota(subjectKey: string, dateKey: string): Promise<void> {
+    await this.reload();
     const entry = this.data.aiUsage[subjectKey];
     if (!entry || entry.dateKey !== dateKey || entry.count <= 0) return;
     entry.count -= 1;
     if (entry.count === 0) {
       delete this.data.aiUsage[subjectKey];
     }
-    this.persist();
+    await this.persist();
   }
 
-  getProcessedPayment(paymentId: string): { orderId: string; uid: string; activatedAt: string } | null {
-    this.reload();
+  async getProcessedPayment(paymentId: string): Promise<{ orderId: string; uid: string; activatedAt: string } | null> {
+    await this.reload();
     return this.data.processedPayments[paymentId] ?? null;
   }
 

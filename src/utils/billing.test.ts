@@ -133,28 +133,28 @@ test('toPublicBillingConfig never exposes Razorpay secrets', () => {
   assert.equal('entitlementSecret' in pub, false);
 });
 
-test('BillingStore enforces daily AI limits and activates verified subscriptions', () => {
+test('BillingStore enforces daily AI limits and activates verified subscriptions', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlasquiz-billing-'));
   try {
     const store = new BillingStore(tmpDir);
     const day1 = new Date('2026-06-10T10:00:00Z');
     const day2 = new Date('2026-06-11T10:00:00Z');
 
-    assert.equal(store.consumeAiQuota('uid:u1', 2, day1).allowed, true);
-    assert.equal(store.consumeAiQuota('uid:u1', 2, day1).allowed, true);
-    const blocked = store.consumeAiQuota('uid:u1', 2, day1);
+    assert.equal((await store.consumeAiQuota('uid:u1', 2, day1)).allowed, true);
+    assert.equal((await store.consumeAiQuota('uid:u1', 2, day1)).allowed, true);
+    const blocked = await store.consumeAiQuota('uid:u1', 2, day1);
     assert.equal(blocked.allowed, false);
     assert.equal(blocked.remainingToday, 0);
 
     // Refunding restores one slot for that same IST day
-    store.refundAiQuota('uid:u1', blocked.dateKey);
-    assert.equal(store.getAiUsageToday('uid:u1', day1).count, 1);
-    assert.equal(store.consumeAiQuota('uid:u1', 2, day1).allowed, true);
+    await store.refundAiQuota('uid:u1', blocked.dateKey);
+    assert.equal((await store.getAiUsageToday('uid:u1', day1)).count, 1);
+    assert.equal((await store.consumeAiQuota('uid:u1', 2, day1)).allowed, true);
 
     // Next day resets cleanly
-    assert.equal(store.consumeAiQuota('uid:u1', 2, day2).allowed, true);
+    assert.equal((await store.consumeAiQuota('uid:u1', 2, day2)).allowed, true);
 
-    store.saveOrder({
+    await store.saveOrder({
       orderId: 'order_123',
       uid: 'u1',
       email: 'student@example.com',
@@ -164,7 +164,7 @@ test('BillingStore enforces daily AI limits and activates verified subscriptions
       createdAt: day1.toISOString(),
       status: 'created',
     });
-    const sub = store.markOrderPaidAndActivateSubscription({
+    const sub = await store.markOrderPaidAndActivateSubscription({
       orderId: 'order_123',
       paymentId: 'pay_456',
       uid: 'u1',
@@ -175,9 +175,9 @@ test('BillingStore enforces daily AI limits and activates verified subscriptions
       now: day1,
     });
     assert.equal(sub.source, 'razorpay');
-    assert.ok(store.getActiveSubscription('u1', day1.getTime()) !== null);
+    assert.ok((await store.getActiveSubscription('u1', day1.getTime())) !== null);
 
-    const replay = store.markOrderPaidAndActivateSubscription({
+    const replay = await store.markOrderPaidAndActivateSubscription({
       orderId: 'order_123',
       paymentId: 'pay_456',
       uid: 'u1',
@@ -190,10 +190,10 @@ test('BillingStore enforces daily AI limits and activates verified subscriptions
     assert.equal(replay.expiresAt, sub.expiresAt);
 
     const restarted = new BillingStore(tmpDir);
-    const restored = restarted.getActiveSubscription('u1', day1.getTime());
+    const restored = await restarted.getActiveSubscription('u1', day1.getTime());
     assert.ok(restored);
     assert.equal(restored?.expiresAt, sub.expiresAt);
-    restarted.assertWritable();
+    await restarted.assertWritable();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

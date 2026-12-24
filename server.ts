@@ -508,7 +508,7 @@ async function resolveCallerBilling(
       isPremium = true;
       planSource = 'admin';
     } else {
-      const activeSub = billingStore.getActiveSubscription(user.uid);
+      const activeSub = await billingStore.getActiveSubscription(user.uid);
       if (activeSub) {
         isPremium = true;
         planExpiresAt = activeSub.expiresAt;
@@ -566,9 +566,10 @@ async function fetchCapturedRazorpayPayment(
 
 async function startServer() {
   getServerBillingConfig();
+  await billingStore.hydrate();
   if (isProd) {
     try {
-      billingStore.assertWritable();
+      await billingStore.assertWritable();
     } catch (err) {
       console.warn('[billing] Persistent billing store is not writable:', err instanceof Error ? err.message : err);
     }
@@ -625,14 +626,14 @@ async function startServer() {
       });
       return;
     }
-    const today = billingStore.getAiUsageToday(caller.subjectKey);
+    const today = await billingStore.getAiUsageToday(caller.subjectKey);
     const entitlementToken =
       caller.isPremium && caller.planExpiresAt
         ? signEntitlementToken(
             {
               uid: caller.user.uid,
               expiresAt: caller.planExpiresAt,
-              orderId: billingStore.getActiveSubscription(caller.user.uid)?.orderId ?? 'admin',
+              orderId: (await billingStore.getActiveSubscription(caller.user.uid))?.orderId ?? 'admin',
               iat: Date.now(),
             },
             cfg.entitlementSecret,
@@ -711,7 +712,7 @@ async function startServer() {
         return;
       }
 
-      billingStore.saveOrder({
+      await billingStore.saveOrder({
         orderId: rpData.id,
         uid: caller.user.uid,
         email: caller.user.email,
@@ -775,7 +776,7 @@ async function startServer() {
     }
 
     let orderPriceInr = cfg.priceInr;
-    const existingOrder = billingStore.getOrder(orderId);
+    const existingOrder = await billingStore.getOrder(orderId);
     if (existingOrder) {
       if (existingOrder.uid !== caller.user.uid) {
         res.status(403).json({ error: 'Payment order does not match your account.' });
@@ -837,13 +838,13 @@ async function startServer() {
       return;
     }
 
-    const already = billingStore.getProcessedPayment(paymentId);
+    const already = await billingStore.getProcessedPayment(paymentId);
     if (already && already.uid !== caller.user.uid) {
       res.status(403).json({ error: 'Payment order does not match your account.' });
       return;
     }
 
-    const sub = billingStore.markOrderPaidAndActivateSubscription({
+    const sub = await billingStore.markOrderPaidAndActivateSubscription({
       orderId,
       paymentId,
       uid: caller.user.uid,
@@ -885,7 +886,7 @@ async function startServer() {
       }
     }
 
-    const today = billingStore.getAiUsageToday(`uid:${sub.uid}`);
+    const today = await billingStore.getAiUsageToday(`uid:${sub.uid}`);
     res.json({
       verified: true,
       isPremium: true,
@@ -940,9 +941,9 @@ async function startServer() {
             return;
           }
         }
-        const order = billingStore.getOrder(orderId);
+        const order = await billingStore.getOrder(orderId);
         if (order) {
-          const sub = billingStore.markOrderPaidAndActivateSubscription({
+          const sub = await billingStore.markOrderPaidAndActivateSubscription({
             orderId,
             paymentId,
             uid: order.uid,
@@ -994,7 +995,7 @@ async function startServer() {
                   typeof rpOrder.amount === 'number' && rpOrder.amount >= 100
                     ? Math.round(rpOrder.amount / 100)
                     : cfg.priceInr;
-                const sub = billingStore.markOrderPaidAndActivateSubscription({
+                const sub = await billingStore.markOrderPaidAndActivateSubscription({
                   orderId,
                   paymentId,
                   uid,
@@ -1072,7 +1073,7 @@ async function startServer() {
       return;
     }
 
-    const quota = billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
+    const quota = await billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
     if (!quota.allowed) {
       res.status(429).json({
         error: caller.isPremium
@@ -1125,7 +1126,7 @@ async function startServer() {
       );
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
-        billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
+        await billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
         res.status(502).json({ error: 'The AI Coach returned an empty response. Please try again.' });
         return;
       }
@@ -1243,7 +1244,7 @@ async function startServer() {
         usage: usageMeta,
       });
     } catch (err) {
-      billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
+      await billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
       sendAiError(res, err, '/api/coach');
     }
   });
@@ -1285,7 +1286,7 @@ async function startServer() {
       return;
     }
 
-    const quota = billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
+    const quota = await billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
     if (!quota.allowed) {
       res.status(429).json({
         error: caller.isPremium
@@ -1342,7 +1343,7 @@ async function startServer() {
         },
       });
     } catch (err) {
-      billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
+      await billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
       sendAiError(res, err, '/api/coach/generate-questions');
     }
   });
@@ -1518,7 +1519,7 @@ async function startServer() {
     }
 
     const translateLimit = caller.isPremium ? 80 : 30;
-    const translateQuota = billingStore.consumeAiQuota(`tr:${caller.user.uid}`, translateLimit);
+    const translateQuota = await billingStore.consumeAiQuota(`tr:${caller.user.uid}`, translateLimit);
     if (!translateQuota.allowed) {
       res.status(429).json({
         error: 'Daily translation limit reached. Cached Hindi questions still work. Try again after midnight IST.',
@@ -1528,7 +1529,7 @@ async function startServer() {
     }
 
     if (!isAiConfigured()) {
-      billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
+      await billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
       res.json({ translations, cached: false });
       return;
     }
@@ -1598,7 +1599,7 @@ async function startServer() {
       }
       res.json({ translations, cached: false });
     } catch (err) {
-      billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
+      await billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
       console.error('[/api/translate-questions] Error:', err instanceof Error ? err.message : err);
       res.json({ translations, cached: false });
     }
