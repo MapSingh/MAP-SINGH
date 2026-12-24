@@ -1,25 +1,42 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { deleteUser, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  deleteUser,
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import { ArrowRight, Compass, Crown, ListChecks, Loader2, Lock, Map as MapIcon, Search, Sparkles } from 'lucide-react';
-import { AiTutorView } from './components/AiTutorView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ExamModeQuizView } from './components/ExamModeQuizView';
-import { ExploreMapView } from './components/ExploreMapView';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { LegalModal, type LegalTab } from './components/LegalModal';
 import { LoginModal } from './components/LoginModal';
 import { Header, type AppView } from './components/Header';
 import { LandingPage } from './components/LandingPage';
-import { MapQuizView } from './components/MapQuizView';
-import { McqQuizView } from './components/McqQuizView';
 import { MiniRegionMap } from './components/MiniRegionMap';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { ProfileView } from './components/ProfileView';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { PyqModeView } from './components/PyqModeView';
-import { QuizResultsView } from './components/QuizResultsView';
-import { TopicPickerModal } from './components/TopicPickerModal';
-import { UpgradeModal } from './components/UpgradeModal';
+
+const AiTutorView = lazy(() => import('./components/AiTutorView').then((m) => ({ default: m.AiTutorView })));
+const ExamModeQuizView = lazy(() => import('./components/ExamModeQuizView').then((m) => ({ default: m.ExamModeQuizView })));
+const ExploreMapView = lazy(() => import('./components/ExploreMapView').then((m) => ({ default: m.ExploreMapView })));
+const GlobalSearchModal = lazy(() => import('./components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal })));
+const MapQuizView = lazy(() => import('./components/MapQuizView').then((m) => ({ default: m.MapQuizView })));
+const McqQuizView = lazy(() => import('./components/McqQuizView').then((m) => ({ default: m.McqQuizView })));
+const ProfileView = lazy(() => import('./components/ProfileView').then((m) => ({ default: m.ProfileView })));
+const PyqModeView = lazy(() => import('./components/PyqModeView').then((m) => ({ default: m.PyqModeView })));
+const QuizResultsView = lazy(() => import('./components/QuizResultsView').then((m) => ({ default: m.QuizResultsView })));
+const TopicPickerModal = lazy(() => import('./components/TopicPickerModal').then((m) => ({ default: m.TopicPickerModal })));
+const UpgradeModal = lazy(() => import('./components/UpgradeModal').then((m) => ({ default: m.UpgradeModal })));
+
+function ViewFallback() {
+  return (
+    <div className="min-h-[40vh] flex items-center justify-center text-sm text-slate-600">
+      Loading…
+    </div>
+  );
+}
 import { useLanguage } from './i18n/LanguageContext';
 import {
   clearStoredEntitlementToken,
@@ -59,14 +76,10 @@ import {
   createAttemptId,
   deleteAllUserCloudData,
   deleteCloudAttempt,
-  deleteGuestAttempt,
   ensureCloudProfile,
   fetchCloudAttempts,
   getDefaultGuestProfile,
-  loadGuestState,
   recordCloudAttempt,
-  saveGuestAttempt,
-  saveGuestProfile,
   updateCloudPracticedMapIds,
   updateCloudProfileDetails,
   type QuizAttemptRecord,
@@ -142,9 +155,8 @@ function QuizApp() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const initialGuest = useMemo(() => loadGuestState(), []);
-  const [profile, setProfile] = useState<StudentProfile>(initialGuest.profile);
-  const [attempts, setAttempts] = useState<QuizAttemptRecord[]>(initialGuest.attempts);
+  const [profile, setProfile] = useState<StudentProfile>(getDefaultGuestProfile());
+  const [attempts, setAttempts] = useState<QuizAttemptRecord[]>([]);
   const [loadingAttempts, setLoadingAttempts] = useState(false);
 
   // Home catalog filters: category tabs + search + Class/Exam + Subject / Topic
@@ -192,6 +204,10 @@ function QuizApp() {
 
   useEffect(() => {
     void testConnection();
+    void getRedirectResult(auth).catch((err) => {
+      console.error('Google redirect sign-in failed:', err);
+      setAuthError('Google sign-in could not complete. Please try again.');
+    });
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -219,20 +235,18 @@ function QuizApp() {
           action();
         }
       } else {
-        const guest = loadGuestState();
-        setProfile(guest.profile);
-        setAttempts(guest.attempts);
-        const status = await fetchBillingStatus(null);
-        setBilling(status);
+        setProfile(getDefaultGuestProfile());
+        setAttempts([]);
+        setBilling(DEFAULT_BILLING_STATUS);
       }
     });
     return () => unsub();
   }, []);
 
-  const practicedMapIds = useMemo(
-    () => mergePracticedMapIds(profile.practicedMapIds ?? [], attempts),
-    [profile.practicedMapIds, attempts],
-  );
+  const practicedMapIds = useMemo(() => {
+    const stored = mergePracticedMapIds(profile.practicedMapIds ?? [], billing.isPremium ? attempts : []);
+    return billing.isPremium ? stored : stored.slice(0, Math.max(0, billing.freeMapLimit));
+  }, [profile.practicedMapIds, attempts, billing.isPremium, billing.freeMapLimit]);
 
   const openUpgradeModal = (reason: UpgradeReason = 'general', blockedRegionName?: string) => {
     setPickerState(null);
@@ -264,9 +278,6 @@ function QuizApp() {
     if (result.added) {
       setProfile((prev) => {
         const nextProfile = { ...prev, practicedMapIds: result.ids };
-        if (!user) {
-          saveGuestProfile(nextProfile);
-        }
         return nextProfile;
       });
       if (user) {
@@ -528,6 +539,14 @@ function QuizApp() {
     setAuthError(null);
     setAuthLoading(true);
     try {
+      const standalone =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+      const ios = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+      if (standalone || ios) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
       await signInWithPopup(auth, googleProvider);
       setLoginModalOpen(false);
     } catch (err: unknown) {
@@ -535,12 +554,20 @@ function QuizApp() {
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code: unknown }).code)
           : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthError(null);
-      } else if (code === 'auth/popup-blocked') {
+      const message = err instanceof Error ? err.message : '';
+      if (code === 'auth/unauthorized-domain' || /not authorized|unauthorized domain/i.test(message)) {
         setAuthError(
-          'Your browser blocked the Google sign-in window. Allow pop-ups for this site and try again.',
+          'This website domain is not authorized for Google Sign-In. Add it in Firebase Authentication → Settings → Authorized domains.',
         );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError(null);
+      } else if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch {
+          setAuthError('Google sign-in could not complete. Please try again.');
+        }
       } else if (code === 'auth/network-request-failed') {
         setAuthError('Network error while contacting Google. Please check your connection and retry.');
       } else {
@@ -638,10 +665,6 @@ function QuizApp() {
         console.error('Failed to save cloud quiz attempt:', err);
         setCompletedSession((prev) => (prev ? { ...prev, saveState: 'error' } : prev));
       }
-    } else {
-      const updated = saveGuestAttempt(recordBase);
-      setProfile(updated.profile);
-      setAttempts(updated.attempts);
     }
   };
 
@@ -664,10 +687,6 @@ function QuizApp() {
       } catch (err) {
         console.error('Failed to save cloud attempt record:', err);
       }
-    } else {
-      const updated = saveGuestAttempt(recordBase);
-      setProfile(updated.profile);
-      setAttempts(updated.attempts);
     }
   };
 
@@ -683,14 +702,6 @@ function QuizApp() {
         displayName: cleanName,
         studentClass: updates.studentClass,
       }));
-    } else {
-      const next = {
-        ...profile,
-        displayName: cleanName,
-        studentClass: updates.studentClass,
-      };
-      saveGuestProfile(next);
-      setProfile(next);
     }
   };
 
@@ -713,10 +724,6 @@ function QuizApp() {
           ...nextTotals,
         }));
       }
-    } else {
-      const updated = deleteGuestAttempt(attemptId);
-      setProfile(updated.profile);
-      setAttempts(updated.attempts);
     }
   };
 
@@ -828,7 +835,6 @@ function QuizApp() {
           <LoginModal
             loading={authLoading}
             error={authError}
-            required
             onContinueWithGoogle={() => void handleSignIn()}
             onDismissError={() => setAuthError(null)}
             onClose={() => {
@@ -973,6 +979,7 @@ function QuizApp() {
         </div>
       )}
 
+      <Suspense fallback={<ViewFallback />}>
       <main className="flex-1">
         {view === 'home' && (
           <div className="animate-view-enter">
@@ -1966,6 +1973,8 @@ function QuizApp() {
           onClose={() => setLegalModal((prev) => ({ ...prev, open: false }))}
         />
       )}
+
+      </Suspense>
 
       <OfflineIndicator />
     </div>

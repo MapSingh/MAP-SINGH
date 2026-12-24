@@ -33,10 +33,11 @@ export function PWAInstallButton({ variant = 'button' }: PWAInstallButtonProps) 
       <button
         type="button"
         onClick={() => void install()}
-        className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-800 transition-colors cursor-pointer"
+        className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-2.5 sm:px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-800 transition-colors cursor-pointer"
+        aria-label={label}
       >
         <Download className="w-3.5 h-3.5" aria-hidden="true" />
-        {label}
+        <span className="hidden sm:inline">{label}</span>
       </button>
     );
   }

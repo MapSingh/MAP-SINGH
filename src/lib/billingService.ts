@@ -1,5 +1,5 @@
 import type { User } from 'firebase/auth';
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import {
   DEFAULT_BILLING_PUBLIC_CONFIG,
@@ -58,25 +58,10 @@ export function clearStoredEntitlementToken(uid: string | null | undefined): voi
 }
 
 /**
- * Saves the server-signed HMAC entitlement token under /users/{uid}/billing/subscription
- * so paid students keep Pro when switching phones, clearing browser data, or after server restarts.
+ * Billing documents are written only by the server. Client writes are denied by Firestore rules.
  */
-export async function saveCloudEntitlement(record: CloudBillingRecord): Promise<void> {
-  if (!record.uid || !record.entitlementToken || record.entitlementToken.length > 1024) return;
-  try {
-    await setDoc(doc(db, 'users', record.uid, 'billing', 'subscription'), {
-      uid: record.uid,
-      planName: record.planName.slice(0, 80) || DEFAULT_BILLING_PUBLIC_CONFIG.planName,
-      priceInr: Math.max(1, Math.min(100000, Math.round(record.priceInr || DEFAULT_BILLING_PUBLIC_CONFIG.priceInr))),
-      orderId: record.orderId.slice(0, 80),
-      paymentId: record.paymentId.slice(0, 80),
-      expiresAt: record.expiresAt.slice(0, 40),
-      entitlementToken: record.entitlementToken,
-      updatedAt: serverTimestamp(),
-    });
-  } catch {
-    // Non-fatal if offline or profile doc not created yet; localStorage copy stays intact
-  }
+export async function saveCloudEntitlement(_record: CloudBillingRecord): Promise<void> {
+  return;
 }
 
 export async function loadCloudEntitlementToken(uid: string): Promise<string | null> {
@@ -137,6 +122,9 @@ export async function fetchBillingStatus(user: User | null): Promise<BillingStat
     const resp = await fetch('/api/billing/status', { headers });
     if (!resp.ok) return DEFAULT_BILLING_STATUS;
     const data = (await resp.json()) as Partial<BillingStatusResponse>;
+    if (user && typeof data.entitlementToken === 'string' && data.entitlementToken.length >= 20) {
+      saveStoredEntitlementToken(user.uid, data.entitlementToken);
+    }
 
     // If localStorage had an expired/rejected token, check Firestore once for a newer renewal
     if (user && !data.isPremium && entToken) {
@@ -303,15 +291,6 @@ export async function startRazorpayUpgrade(params: {
           }
 
           saveStoredEntitlementToken(params.user.uid, verifyData.entitlementToken);
-          await saveCloudEntitlement({
-            uid: params.user.uid,
-            planName: verifyData.planName ?? orderData.planName ?? DEFAULT_BILLING_PUBLIC_CONFIG.planName,
-            priceInr: verifyData.priceInr ?? orderData.priceInr ?? DEFAULT_BILLING_PUBLIC_CONFIG.priceInr,
-            orderId: verifyData.orderId ?? paymentPayload.razorpay_order_id,
-            paymentId: verifyData.paymentId ?? paymentPayload.razorpay_payment_id,
-            expiresAt: verifyData.planExpiresAt ?? '',
-            entitlementToken: verifyData.entitlementToken,
-          });
           params.onVerified(
             {
               dateKey: verifyData.dateKey ?? '',

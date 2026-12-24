@@ -176,9 +176,39 @@ test('BillingStore enforces daily AI limits and activates verified subscriptions
     });
     assert.equal(sub.source, 'razorpay');
     assert.ok(store.getActiveSubscription('u1', day1.getTime()) !== null);
+
+    const replay = store.markOrderPaidAndActivateSubscription({
+      orderId: 'order_123',
+      paymentId: 'pay_456',
+      uid: 'u1',
+      email: 'student@example.com',
+      planName: 'AtlasQuiz Pro (Monthly)',
+      priceInr: 49,
+      durationDays: 30,
+      now: day1,
+    });
+    assert.equal(replay.expiresAt, sub.expiresAt);
+
+    const restarted = new BillingStore(tmpDir);
+    const restored = restarted.getActiveSubscription('u1', day1.getTime());
+    assert.ok(restored);
+    assert.equal(restored?.expiresAt, sub.expiresAt);
+    restarted.assertWritable();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('production billing config requires a dedicated entitlement secret', () => {
+  assert.throws(() => getServerBillingConfig({ NODE_ENV: 'production' }));
+  const cfg = getServerBillingConfig({
+    NODE_ENV: 'production',
+    ENTITLEMENT_SECRET: 'a-sufficiently-long-entitlement-secret',
+    RAZORPAY_KEY_ID: 'rzp_live_public',
+    RAZORPAY_KEY_SECRET: 'super_secret_value',
+  });
+  assert.equal(cfg.entitlementSecret, 'a-sufficiently-long-entitlement-secret');
+  assert.notEqual(cfg.entitlementSecret, 'super_secret_value');
 });
 
 test('computeDetailedAnalytics produces trend, mode split, and weakest/strongest regions', () => {

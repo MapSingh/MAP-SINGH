@@ -24,8 +24,8 @@ export const EN_MESSAGES = {
   'landing.headlineHighlight': 'living maps.',
   'landing.description':
     'Turn passive textbook chapters into active recall. Click states, districts, rivers, and capitals across 45 interactive SVG maps—backed by NCERT & PYQ drills and your personal AI Geography Coach.',
-  'landing.statStudents': '1 Lakh+ Students Already Using',
-  'landing.statQuestions': 'All Questions Covered',
+  'landing.statStudents': 'Class 7–12 and competitive exam practice',
+  'landing.statQuestions': 'NCERT and PYQ practice',
   'landing.ctaExplore': 'Start Map Practice',
   'landing.ctaPyq': 'NCERT & PYQ Bank',
   'landing.ctaCoach': 'Ask AI Coach',
@@ -359,8 +359,8 @@ export const HI_MESSAGES: Record<TranslationKey, string> = {
   'landing.headlineHighlight': 'भूगोल का अभ्यास करें।',
   'landing.description':
     'किताबी अध्यायों को सक्रिय अभ्यास में बदलें। 45 इंटरैक्टिव SVG मानचित्रों पर राज्य, ज़िले, नदियाँ और राजधानियाँ चुनें — NCERT और PYQ प्रश्नों तथा आपके निजी AI भूगोल कोच के साथ।',
-  'landing.statStudents': '1 लाख+ छात्र पहले से उपयोग कर रहे हैं',
-  'landing.statQuestions': 'सभी महत्वपूर्ण प्रश्न शामिल',
+  'landing.statStudents': 'कक्षा 7–12 और प्रतियोगी परीक्षा अभ्यास',
+  'landing.statQuestions': 'NCERT और PYQ अभ्यास',
   'landing.ctaExplore': 'मैप अभ्यास शुरू करें',
   'landing.ctaPyq': 'NCERT और PYQ बैंक',
   'landing.ctaCoach': 'AI कोच से पूछें',

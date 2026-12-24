@@ -6,7 +6,6 @@ import { useLanguage } from '../i18n/LanguageContext';
 interface LoginModalProps {
   loading: boolean;
   error: string | null;
-  required?: boolean;
   onContinueWithGoogle: () => void;
   onDismissError: () => void;
   onClose: () => void;
@@ -38,7 +37,6 @@ function GoogleMark() {
 export function LoginModal({
   loading,
   error,
-  required = true,
   onContinueWithGoogle,
   onDismissError,
   onClose,
@@ -159,22 +157,11 @@ export function LoginModal({
           </ul>
 
           <div className="pt-3 border-t border-slate-100 flex flex-col items-center gap-2.5">
-            {!required ? (
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={loading}
-                className="text-xs font-medium text-slate-600 hover:text-slate-900 underline underline-offset-4 cursor-pointer disabled:opacity-40"
-              >
-                {t('login.guestBtn')}
-              </button>
-            ) : (
-              <p className="text-xs text-slate-600 text-center">
-                {lang === 'hi'
-                  ? 'अभ्यास और क्विज़ शुरू करने के लिए Google साइन-इन आवश्यक है।'
-                  : 'Google Sign-In is required to access maps, quizzes, and AI Coach.'}
-              </p>
-            )}
+            <p className="text-xs text-slate-600 text-center">
+              {lang === 'hi'
+                ? 'अभ्यास और क्विज़ शुरू करने के लिए Google साइन-इन आवश्यक है।'
+                : 'Google Sign-In is required to access maps, quizzes, and AI Coach.'}
+            </p>
             <p className="text-[11px] text-slate-400 inline-flex items-center gap-1.5 text-center">
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               {t('login.privacyNote')}

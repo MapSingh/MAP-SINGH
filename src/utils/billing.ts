@@ -37,6 +37,7 @@ export interface BillingStatusResponse extends BillingPublicConfig {
   aiDailyLimit: number;
   aiRemainingToday: number;
   dateKey: string;
+  entitlementToken?: string | null;
 }
 
 export const DEFAULT_BILLING_PUBLIC_CONFIG: BillingPublicConfig = {

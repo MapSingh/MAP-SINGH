@@ -1,0 +1,41 @@
+{
+  "packageId": "app.atlasquiz.twa",
+  "host": "REPLACE_WITH_PRODUCTION_HOST",
+  "name": "AtlasQuiz",
+  "launcherName": "AtlasQuiz",
+  "display": "standalone",
+  "themeColor": "#0369a1",
+  "themeColorDark": "#0369a1",
+  "navigationColor": "#0369a1",
+  "navigationColorDark": "#0369a1",
+  "backgroundColor": "#f6f8fb",
+  "enableNotifications": false,
+  "startUrl": "/",
+  "iconUrl": "/pwa-512x512.png",
+  "maskableIconUrl": "/pwa-maskable-512x512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "atlasquiz"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "atlasquiz-twa",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://REPLACE_WITH_PRODUCTION_HOST/",
+  "minSdkVersion": 21,
+  "orientation": "portrait",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "protocolHandlers": [],
+  "fileHandlers": []
+}
