@@ -3,6 +3,7 @@ import { Crown, Search } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LanguageToggle } from './LanguageToggle';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type AppView = 'landing' | 'home' | 'pyq' | 'coach' | 'explore' | 'map-quiz' | 'mcq-quiz' | 'results' | 'profile';
 
@@ -137,6 +138,7 @@ export function Header({
               {isPremium ? t('pro.activeLabel') : t('pro.navGoPro')}
             </button>
           )}
+          <PWAInstallButton variant="button" />
           <LanguageToggle compact />
           {user ? (
             <button

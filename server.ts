@@ -3,7 +3,6 @@ import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI } from '@google/genai';
 import { EXAM_TRACKS } from './src/data/exams';
 import { loadRegionMapData } from './src/data/mapLoader';
 import { TINY_WORLD_UNIT_IDS } from './src/data/regionFacts';
@@ -34,6 +33,7 @@ import {
 } from './src/utils/serverBilling';
 import { getAdminFirestore, writeCloudBillingSubscription } from './src/utils/firebaseAdmin';
 import { buildQuestionCacheKey } from './src/utils/questionTranslation';
+import { generateJsonWithRetry, getAiProvider, isAiConfigured } from './src/utils/aiClient';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,18 +42,6 @@ const rawPort = Number.parseInt(process.env.PORT ?? '', 10);
 const PORT = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 3000;
 const isProd =
   process.env.NODE_ENV === 'production' || path.basename(__filename) === 'server.js';
-
-// Lazily initialized server-side Gemini client (API key stays strictly on the server)
-let aiClient: GoogleGenAI | null = null;
-function getAiClient(): GoogleGenAI {
-  if (!aiClient) {
-    aiClient = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-  }
-  return aiClient;
-}
 
 const REGION_CATALOG_TEXT = REGIONS.map((r) => `${r.id} (${r.name})`).join(', ');
 const EXAM_CATALOG_TEXT = EXAM_TRACKS.map((t) => `${t.id}: ${t.label}`).join('; ');
@@ -331,34 +319,15 @@ async function createJsonInteractionWithRetry(
   systemInstruction: string,
   schema: Record<string, unknown>,
   maxRetries = 1,
+  schemaName = 'atlasquiz_json',
 ) {
-  let lastError: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      return await getAiClient().interactions.create({
-        model: 'gemini-helium',
-        input: prompt,
-        system_instruction: systemInstruction,
-        generation_config: { thinking_level: 'low' },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema,
-        },
-        store: false,
-      });
-    } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTransient = msg.includes('429') || msg.includes('503') || msg.includes('UNAVAILABLE');
-      if (attempt < maxRetries && isTransient) {
-        await new Promise((r) => setTimeout(r, 700 + Math.random() * 400));
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw lastError;
+  return generateJsonWithRetry({
+    prompt,
+    systemInstruction,
+    schema,
+    schemaName,
+    maxRetries,
+  });
 }
 
 async function generateBespokeQuestionsForRegion(params: {
@@ -417,6 +386,8 @@ async function generateBespokeQuestionsForRegion(params: {
     promptParts.join('\n\n'),
     sysLines.join('\n'),
     BESPOKE_QUESTIONS_SCHEMA,
+    1,
+    'bespoke_questions',
   );
   const rawText = interaction.output_text?.trim();
   if (!rawText) return { mapQuestions: [], mcqQuestions: [] };
@@ -449,12 +420,19 @@ async function generateBespokeQuestionsForRegion(params: {
   return { mapQuestions, mcqQuestions };
 }
 
-function sendGeminiError(res: Response, err: unknown, label: string) {
+function sendAiError(res: Response, err: unknown, label: string) {
   const msg = err instanceof Error ? err.message : 'Unable to reach AI Coach.';
-  console.error(`[${label}] Gemini error:`, msg);
-  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+  console.error(`[${label}] AI error:`, msg);
+  if (
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('401') ||
+    msg.includes('403') ||
+    msg.includes('No auth') ||
+    msg.includes('User not found')
+  ) {
     res.status(502).json({
-      error: 'Could not connect to the AI Coach. Please verify your API key in Settings > Secrets.',
+      error: 'Could not connect to the AI Coach. Please verify the OpenRouter API key.',
     });
     return;
   }
@@ -587,10 +565,13 @@ async function fetchCapturedRazorpayPayment(
 
 async function startServer() {
   getServerBillingConfig();
-  if (process.env.NODE_ENV === 'production') {
+  if (isProd) {
     billingStore.assertWritable();
     if (!getAdminFirestore()) {
       throw new Error('FIREBASE_SERVICE_ACCOUNT is required in production so billing documents can be written server-side.');
+    }
+    if (!isAiConfigured()) {
+      throw new Error('OPENROUTER_API_KEY is required in production for AI Coach and Hindi translation.');
     }
   }
   const app = express();
@@ -614,7 +595,11 @@ async function startServer() {
   );
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      aiConfigured: isAiConfigured(),
+      aiProvider: getAiProvider(),
+    });
   });
 
   // Public non-secret billing configuration (never exposes Razorpay secrets)
@@ -882,13 +867,13 @@ async function startServer() {
         expiresAt: sub.expiresAt,
         entitlementToken,
       });
-      if (!wroteCloud && process.env.NODE_ENV === 'production') {
+      if (!wroteCloud && isProd) {
         res.status(502).json({ error: 'Payment was captured, but Pro could not be saved. Please retry verification.' });
         return;
       }
     } catch (err) {
       console.error('[razorpay/verify] Failed to write cloud billing doc:', err);
-      if (process.env.NODE_ENV === 'production') {
+      if (isProd) {
         res.status(502).json({ error: 'Payment was captured, but Pro could not be saved. Please retry verification.' });
         return;
       }
@@ -974,13 +959,13 @@ async function startServer() {
               expiresAt: sub.expiresAt,
               entitlementToken,
             });
-            if (!wroteCloud && process.env.NODE_ENV === 'production') {
+            if (!wroteCloud && isProd) {
               res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
               return;
             }
           } catch (err) {
             console.error('[razorpay/webhook] Failed to write cloud billing doc:', err);
-            if (process.env.NODE_ENV === 'production') {
+            if (isProd) {
               res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
               return;
             }
@@ -1026,13 +1011,13 @@ async function startServer() {
                     expiresAt: sub.expiresAt,
                     entitlementToken,
                   });
-                  if (!wroteCloud && process.env.NODE_ENV === 'production') {
+                  if (!wroteCloud && isProd) {
                     res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
                     return;
                   }
                 } catch (err) {
                   console.error('[razorpay/webhook] Failed to write cloud billing doc:', err);
-                  if (process.env.NODE_ENV === 'production') {
+                  if (isProd) {
                     res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
                     return;
                   }
@@ -1068,9 +1053,9 @@ async function startServer() {
       });
       return;
     }
-    if (!process.env.GEMINI_API_KEY) {
+    if (!isAiConfigured()) {
       res.status(503).json({
-        error: 'The AI Coach service is not configured yet. Please check Settings > Secrets.',
+        error: 'The AI Coach service is not configured yet. Add OPENROUTER_API_KEY on the server.',
       });
       return;
     }
@@ -1129,6 +1114,8 @@ async function startServer() {
         transcript,
         buildSystemInstruction(candidateRegionId, candidateUnits, studentContext, activeQuestion, language),
         COACH_RESPONSE_SCHEMA,
+        1,
+        'coach_response',
       );
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
@@ -1251,7 +1238,7 @@ async function startServer() {
       });
     } catch (err) {
       billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
-      sendGeminiError(res, err, '/api/coach');
+      sendAiError(res, err, '/api/coach');
     }
   });
 
@@ -1275,9 +1262,9 @@ async function startServer() {
       });
       return;
     }
-    if (!process.env.GEMINI_API_KEY) {
+    if (!isAiConfigured()) {
       res.status(503).json({
-        error: 'The AI Coach service is not configured yet. Please check Settings > Secrets.',
+        error: 'The AI Coach service is not configured yet. Add OPENROUTER_API_KEY on the server.',
       });
       return;
     }
@@ -1350,13 +1337,15 @@ async function startServer() {
       });
     } catch (err) {
       billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
-      sendGeminiError(res, err, '/api/coach/generate-questions');
+      sendAiError(res, err, '/api/coach/generate-questions');
     }
   });
 
   // Persistent platform-wide Hindi question translation cache so each question
   // is translated at most once across all students (does NOT consume AI Coach quota).
-  const hiCacheDir = path.resolve(__dirname, '.data');
+  const hiCacheDir = process.env.BILLING_STORE_PATH?.trim()
+    ? path.resolve(process.env.BILLING_STORE_PATH.trim())
+    : path.resolve(__dirname, '.data');
   const hiCacheFile = path.join(hiCacheDir, 'hi-question-cache.json');
   const hiQuestionCache = new Map<string, Record<string, unknown>>();
   try {
@@ -1532,7 +1521,7 @@ async function startServer() {
       return;
     }
 
-    if (!process.env.GEMINI_API_KEY) {
+    if (!isAiConfigured()) {
       billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
       res.json({ translations, cached: false });
       return;
@@ -1555,6 +1544,7 @@ async function startServer() {
         sys,
         TRANSLATE_QUESTIONS_SCHEMA,
         1,
+        'translate_questions',
       );
       const rawText = interaction.output_text?.trim();
       if (rawText) {

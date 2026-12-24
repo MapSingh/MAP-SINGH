@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { deleteUser, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  deleteUser,
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import { ArrowRight, Compass, Crown, ListChecks, Loader2, Lock, Map as MapIcon, Search, Sparkles } from 'lucide-react';
 import { AiTutorView } from './components/AiTutorView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -187,6 +195,10 @@ function QuizApp() {
 
   useEffect(() => {
     void testConnection();
+    void getRedirectResult(auth).catch((err) => {
+      console.error('Google redirect sign-in failed:', err);
+      setAuthError('Google sign-in could not complete. Please try again.');
+    });
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -518,6 +530,14 @@ function QuizApp() {
     setAuthError(null);
     setAuthLoading(true);
     try {
+      const standalone =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+      const ios = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+      if (standalone || ios) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
       await signInWithPopup(auth, googleProvider);
       setLoginModalOpen(false);
     } catch (err: unknown) {
@@ -527,10 +547,13 @@ function QuizApp() {
           : '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError(null);
-      } else if (code === 'auth/popup-blocked') {
-        setAuthError(
-          'Your browser blocked the Google sign-in window. Allow pop-ups for this site and try again.',
-        );
+      } else if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch {
+          setAuthError('Google sign-in could not complete. Please try again.');
+        }
       } else if (code === 'auth/network-request-failed') {
         setAuthError('Network error while contacting Google. Please check your connection and retry.');
       } else {

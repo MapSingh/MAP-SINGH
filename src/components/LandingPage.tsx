@@ -24,6 +24,8 @@ import { REGION_BY_ID } from '../data/regions';
 import { useLanguage } from '../i18n/LanguageContext';
 import { EarthGlobe, type GlobeHoverInfo } from './EarthGlobe';
 import { LanguageToggle } from './LanguageToggle';
+import { PWAInstallButton } from './PWAInstallButton';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface LandingPageProps {
   user: User | null;
@@ -115,6 +117,8 @@ export function LandingPage({
   onOpenQuizPicker,
 }: LandingPageProps) {
   const { t, lang, formatRegionName } = useLanguage();
+  const { isInstallable, isInstalled, isIOS } = usePWAInstall();
+  const compactMobileHeader = !isInstalled && (isInstallable || isIOS);
   const [autoRotate, setAutoRotate] = useState(true);
   const [showOverlays, setShowOverlays] = useState(false);
   const [liveSun, setLiveSun] = useState(false);
@@ -222,7 +226,7 @@ export function LandingPage({
           <button
             type="button"
             onClick={onOpenPyq}
-            className="whitespace-nowrap shrink-0 py-1 hover:text-white transition-colors cursor-pointer"
+            className={`${compactMobileHeader ? 'hidden sm:inline-block' : 'inline-block'} whitespace-nowrap shrink-0 py-1 hover:text-white transition-colors cursor-pointer`}
           >
             <span className="sm:hidden">{t('nav.pyqShort')}</span>
             <span className="hidden sm:inline">{t('nav.pyqFull')}</span>
@@ -231,7 +235,7 @@ export function LandingPage({
             <button
               type="button"
               onClick={onOpenCoach}
-              className="whitespace-nowrap shrink-0 py-1 text-sky-300 hover:text-white transition-colors cursor-pointer"
+              className={`${compactMobileHeader ? 'hidden sm:inline-block' : 'inline-block'} whitespace-nowrap shrink-0 py-1 text-sky-300 hover:text-white transition-colors cursor-pointer`}
             >
               {t('nav.coach')}
             </button>
@@ -246,6 +250,7 @@ export function LandingPage({
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton variant="button" />
           <LanguageToggle variant="dark" compact />
           {user ? (
             <button
