@@ -873,7 +873,7 @@ async function startServer() {
     );
 
     try {
-      await writeCloudBillingSubscription({
+      const wroteCloud = await writeCloudBillingSubscription({
         uid: sub.uid,
         planName: sub.planName,
         priceInr: sub.priceInr,
@@ -882,8 +882,16 @@ async function startServer() {
         expiresAt: sub.expiresAt,
         entitlementToken,
       });
+      if (!wroteCloud && process.env.NODE_ENV === 'production') {
+        res.status(502).json({ error: 'Payment was captured, but Pro could not be saved. Please retry verification.' });
+        return;
+      }
     } catch (err) {
       console.error('[razorpay/verify] Failed to write cloud billing doc:', err);
+      if (process.env.NODE_ENV === 'production') {
+        res.status(502).json({ error: 'Payment was captured, but Pro could not be saved. Please retry verification.' });
+        return;
+      }
     }
 
     const today = billingStore.getAiUsageToday(`uid:${sub.uid}`);
@@ -957,7 +965,7 @@ async function startServer() {
             cfg.entitlementSecret,
           );
           try {
-            await writeCloudBillingSubscription({
+            const wroteCloud = await writeCloudBillingSubscription({
               uid: sub.uid,
               planName: sub.planName,
               priceInr: sub.priceInr,
@@ -966,8 +974,16 @@ async function startServer() {
               expiresAt: sub.expiresAt,
               entitlementToken,
             });
+            if (!wroteCloud && process.env.NODE_ENV === 'production') {
+              res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
+              return;
+            }
           } catch (err) {
             console.error('[razorpay/webhook] Failed to write cloud billing doc:', err);
+            if (process.env.NODE_ENV === 'production') {
+              res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
+              return;
+            }
           }
         } else if (cfg.razorpayKeyId && cfg.razorpayKeySecret && /^order_[A-Za-z0-9]+$/.test(orderId)) {
           // Resilience across container restarts: look up order notes.uid from Razorpay
@@ -1001,7 +1017,7 @@ async function startServer() {
                   cfg.entitlementSecret,
                 );
                 try {
-                  await writeCloudBillingSubscription({
+                  const wroteCloud = await writeCloudBillingSubscription({
                     uid: sub.uid,
                     planName: sub.planName,
                     priceInr: sub.priceInr,
@@ -1010,8 +1026,16 @@ async function startServer() {
                     expiresAt: sub.expiresAt,
                     entitlementToken,
                   });
+                  if (!wroteCloud && process.env.NODE_ENV === 'production') {
+                    res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
+                    return;
+                  }
                 } catch (err) {
                   console.error('[razorpay/webhook] Failed to write cloud billing doc:', err);
+                  if (process.env.NODE_ENV === 'production') {
+                    res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
+                    return;
+                  }
                 }
               }
             }

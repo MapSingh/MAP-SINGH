@@ -232,7 +232,13 @@ function tokenCacheKey(idToken: string): string {
 
 function allowTokenLookup(ipKey: string, maxPerMinute = 60, nowMs = Date.now()): boolean {
   const cutoff = nowMs - 60_000;
+  if (tokenLookupWindows.size > 5000) {
+    for (const [key, stamps] of tokenLookupWindows.entries()) {
+      if (stamps.every((t) => t <= cutoff)) tokenLookupWindows.delete(key);
+    }
+  }
   const prev = (tokenLookupWindows.get(ipKey) ?? []).filter((t) => t > cutoff);
+  if (prev.length === 0) tokenLookupWindows.delete(ipKey);
   if (prev.length >= maxPerMinute) {
     tokenLookupWindows.set(ipKey, prev);
     return false;
