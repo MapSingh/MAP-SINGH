@@ -325,18 +325,18 @@ export function LandingPage({
           >
             <div>
               <p className="font-mono text-lg font-semibold text-sky-300 tabular-nums whitespace-nowrap">
-                {lang === 'hi' ? '1 लाख+' : '1 Lakh+'}
+                {lang === 'hi' ? 'कक्षा 7–12' : 'Class 7–12'}
               </p>
               <p className="text-[11px] text-slate-200/95 sm:text-slate-300/85 sm:whitespace-nowrap">
-                {lang === 'hi' ? 'छात्र उपयोग कर रहे हैं' : 'Students Already Using'}
+                {lang === 'hi' ? 'और प्रतियोगी परीक्षा अभ्यास' : 'And competitive exam practice'}
               </p>
             </div>
             <div>
               <p className="font-mono text-lg font-semibold text-white whitespace-nowrap">
-                {lang === 'hi' ? 'सभी' : 'All'}
+                NCERT
               </p>
               <p className="text-[11px] text-slate-200/95 sm:text-slate-300/85">
-                {lang === 'hi' ? 'प्रश्न शामिल' : 'Questions Covered'}
+                {lang === 'hi' ? 'और PYQ अभ्यास' : 'And PYQ practice'}
               </p>
             </div>
             <div>
@@ -360,6 +360,20 @@ export function LandingPage({
             <span>
               {globeReady ? t('landing.globeHint') : t('landing.globeLoading')}
             </span>
+          </p>
+          <p className="pointer-events-auto flex flex-wrap items-center gap-3 text-xs text-slate-300/90 pt-1">
+            <a href="/privacy" className="hover:text-white underline underline-offset-2">
+              {lang === 'hi' ? 'गोपनीयता' : 'Privacy'}
+            </a>
+            <a href="/terms" className="hover:text-white underline underline-offset-2">
+              {lang === 'hi' ? 'शर्तें' : 'Terms'}
+            </a>
+            <a href="/refund" className="hover:text-white underline underline-offset-2">
+              {lang === 'hi' ? 'रिफंड' : 'Refunds'}
+            </a>
+            <a href="/delete-account" className="hover:text-white underline underline-offset-2">
+              {lang === 'hi' ? 'खाता हटाएँ' : 'Delete account'}
+            </a>
           </p>
         </div>
       </div>

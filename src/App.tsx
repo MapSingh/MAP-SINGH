@@ -545,7 +545,12 @@ function QuizApp() {
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code: unknown }).code)
           : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      const message = err instanceof Error ? err.message : '';
+      if (code === 'auth/unauthorized-domain' || /not authorized|unauthorized domain/i.test(message)) {
+        setAuthError(
+          'This website domain is not authorized for Google Sign-In. Add it in Firebase Authentication → Settings → Authorized domains.',
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError(null);
       } else if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
         try {
