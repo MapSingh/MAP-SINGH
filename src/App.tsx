@@ -59,14 +59,10 @@ import {
   createAttemptId,
   deleteAllUserCloudData,
   deleteCloudAttempt,
-  deleteGuestAttempt,
   ensureCloudProfile,
   fetchCloudAttempts,
   getDefaultGuestProfile,
-  loadGuestState,
   recordCloudAttempt,
-  saveGuestAttempt,
-  saveGuestProfile,
   updateCloudPracticedMapIds,
   updateCloudProfileDetails,
   type QuizAttemptRecord,
@@ -142,9 +138,8 @@ function QuizApp() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const initialGuest = useMemo(() => loadGuestState(), []);
-  const [profile, setProfile] = useState<StudentProfile>(initialGuest.profile);
-  const [attempts, setAttempts] = useState<QuizAttemptRecord[]>(initialGuest.attempts);
+  const [profile, setProfile] = useState<StudentProfile>(getDefaultGuestProfile());
+  const [attempts, setAttempts] = useState<QuizAttemptRecord[]>([]);
   const [loadingAttempts, setLoadingAttempts] = useState(false);
 
   // Home catalog filters: category tabs + search + Class/Exam + Subject / Topic
@@ -219,20 +214,18 @@ function QuizApp() {
           action();
         }
       } else {
-        const guest = loadGuestState();
-        setProfile(guest.profile);
-        setAttempts(guest.attempts);
-        const status = await fetchBillingStatus(null);
-        setBilling(status);
+        setProfile(getDefaultGuestProfile());
+        setAttempts([]);
+        setBilling(DEFAULT_BILLING_STATUS);
       }
     });
     return () => unsub();
   }, []);
 
-  const practicedMapIds = useMemo(
-    () => mergePracticedMapIds(profile.practicedMapIds ?? [], attempts),
-    [profile.practicedMapIds, attempts],
-  );
+  const practicedMapIds = useMemo(() => {
+    const stored = mergePracticedMapIds(profile.practicedMapIds ?? [], billing.isPremium ? attempts : []);
+    return billing.isPremium ? stored : stored.slice(0, Math.max(0, billing.freeMapLimit));
+  }, [profile.practicedMapIds, attempts, billing.isPremium, billing.freeMapLimit]);
 
   const openUpgradeModal = (reason: UpgradeReason = 'general', blockedRegionName?: string) => {
     setPickerState(null);
@@ -264,9 +257,6 @@ function QuizApp() {
     if (result.added) {
       setProfile((prev) => {
         const nextProfile = { ...prev, practicedMapIds: result.ids };
-        if (!user) {
-          saveGuestProfile(nextProfile);
-        }
         return nextProfile;
       });
       if (user) {
@@ -638,10 +628,6 @@ function QuizApp() {
         console.error('Failed to save cloud quiz attempt:', err);
         setCompletedSession((prev) => (prev ? { ...prev, saveState: 'error' } : prev));
       }
-    } else {
-      const updated = saveGuestAttempt(recordBase);
-      setProfile(updated.profile);
-      setAttempts(updated.attempts);
     }
   };
 
@@ -664,10 +650,6 @@ function QuizApp() {
       } catch (err) {
         console.error('Failed to save cloud attempt record:', err);
       }
-    } else {
-      const updated = saveGuestAttempt(recordBase);
-      setProfile(updated.profile);
-      setAttempts(updated.attempts);
     }
   };
 
@@ -683,14 +665,6 @@ function QuizApp() {
         displayName: cleanName,
         studentClass: updates.studentClass,
       }));
-    } else {
-      const next = {
-        ...profile,
-        displayName: cleanName,
-        studentClass: updates.studentClass,
-      };
-      saveGuestProfile(next);
-      setProfile(next);
     }
   };
 
@@ -713,10 +687,6 @@ function QuizApp() {
           ...nextTotals,
         }));
       }
-    } else {
-      const updated = deleteGuestAttempt(attemptId);
-      setProfile(updated.profile);
-      setAttempts(updated.attempts);
     }
   };
 
@@ -828,7 +798,6 @@ function QuizApp() {
           <LoginModal
             loading={authLoading}
             error={authError}
-            required
             onContinueWithGoogle={() => void handleSignIn()}
             onDismissError={() => setAuthError(null)}
             onClose={() => {

@@ -28,11 +28,68 @@ service cloud.firestore {
       return slug is string && slug.size() >= 1 && slug.size() <= 40 && slug.matches('^[a-z0-9\\-]+$');
     }
 
+    function isValidPracticedMapIdAt(ids, i) {
+      return ids.size() <= i || isValidRegionSlug(ids[i]);
+    }
+
     function isValidPracticedMapIds(ids) {
       return ids is list
         && ids.size() <= 45
-        && (ids.size() == 0 || isValidRegionSlug(ids[0]))
-        && (ids.size() <= 1 || isValidRegionSlug(ids[ids.size() - 1]));
+        && isValidPracticedMapIdAt(ids, 0)
+        && isValidPracticedMapIdAt(ids, 1)
+        && isValidPracticedMapIdAt(ids, 2)
+        && isValidPracticedMapIdAt(ids, 3)
+        && isValidPracticedMapIdAt(ids, 4)
+        && isValidPracticedMapIdAt(ids, 5)
+        && isValidPracticedMapIdAt(ids, 6)
+        && isValidPracticedMapIdAt(ids, 7)
+        && isValidPracticedMapIdAt(ids, 8)
+        && isValidPracticedMapIdAt(ids, 9)
+        && isValidPracticedMapIdAt(ids, 10)
+        && isValidPracticedMapIdAt(ids, 11)
+        && isValidPracticedMapIdAt(ids, 12)
+        && isValidPracticedMapIdAt(ids, 13)
+        && isValidPracticedMapIdAt(ids, 14)
+        && isValidPracticedMapIdAt(ids, 15)
+        && isValidPracticedMapIdAt(ids, 16)
+        && isValidPracticedMapIdAt(ids, 17)
+        && isValidPracticedMapIdAt(ids, 18)
+        && isValidPracticedMapIdAt(ids, 19)
+        && isValidPracticedMapIdAt(ids, 20)
+        && isValidPracticedMapIdAt(ids, 21)
+        && isValidPracticedMapIdAt(ids, 22)
+        && isValidPracticedMapIdAt(ids, 23)
+        && isValidPracticedMapIdAt(ids, 24)
+        && isValidPracticedMapIdAt(ids, 25)
+        && isValidPracticedMapIdAt(ids, 26)
+        && isValidPracticedMapIdAt(ids, 27)
+        && isValidPracticedMapIdAt(ids, 28)
+        && isValidPracticedMapIdAt(ids, 29)
+        && isValidPracticedMapIdAt(ids, 30)
+        && isValidPracticedMapIdAt(ids, 31)
+        && isValidPracticedMapIdAt(ids, 32)
+        && isValidPracticedMapIdAt(ids, 33)
+        && isValidPracticedMapIdAt(ids, 34)
+        && isValidPracticedMapIdAt(ids, 35)
+        && isValidPracticedMapIdAt(ids, 36)
+        && isValidPracticedMapIdAt(ids, 37)
+        && isValidPracticedMapIdAt(ids, 38)
+        && isValidPracticedMapIdAt(ids, 39)
+        && isValidPracticedMapIdAt(ids, 40)
+        && isValidPracticedMapIdAt(ids, 41)
+        && isValidPracticedMapIdAt(ids, 42)
+        && isValidPracticedMapIdAt(ids, 43)
+        && isValidPracticedMapIdAt(ids, 44);
+    }
+
+    function hasPaidMapAccess(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/billing/subscription);
+    }
+
+    function practicedMapLimitOk(userId, data) {
+      return !('practicedMapIds' in data)
+        || data.practicedMapIds.size() <= 5
+        || hasPaidMapAccess(userId);
     }
 
     function incoming() {
@@ -72,6 +129,7 @@ service cloud.firestore {
           'totalQuestions',
           'totalTimeSeconds',
           'practicedMapIds',
+          'lastDeletedAttemptId',
           'createdAt',
           'updatedAt'
         ])
@@ -96,6 +154,7 @@ service cloud.firestore {
         && data.totalCorrect <= data.totalQuestions
         && data.totalTimeSeconds is int && data.totalTimeSeconds >= 0 && data.totalTimeSeconds <= 100000000
         && (!('practicedMapIds' in data) || isValidPracticedMapIds(data.practicedMapIds))
+        && (!('lastDeletedAttemptId' in data) || isValidId(data.lastDeletedAttemptId))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -245,13 +304,14 @@ service cloud.firestore {
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['practicedMapIds', 'updatedAt'])
             && 'practicedMapIds' in incoming()
+            && practicedMapLimitOk(userId, incoming())
             && (!('practicedMapIds' in existing()) || (
               incoming().practicedMapIds.size() >= existing().practicedMapIds.size()
               && incoming().practicedMapIds.hasAll(existing().practicedMapIds)
             ))
           )
           ||
-          // Action 4: Decrement KPI totals by exactly one deleted attempt (never shrinks practicedMapIds)
+          // Action 4: Decrement KPI totals only when the named attempt is deleted in the same batch
           (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'totalQuizzes',
@@ -260,8 +320,13 @@ service cloud.firestore {
               'totalCorrect',
               'totalQuestions',
               'totalTimeSeconds',
+              'lastDeletedAttemptId',
               'updatedAt'
             ])
+            && incoming().lastDeletedAttemptId is string
+            && isValidId(incoming().lastDeletedAttemptId)
+            && exists(/databases/$(database)/documents/users/$(userId)/attempts/$(incoming().lastDeletedAttemptId))
+            && !existsAfter(/databases/$(database)/documents/users/$(userId)/attempts/$(incoming().lastDeletedAttemptId))
             && existing().totalQuizzes >= 1
             && incoming().totalQuizzes == existing().totalQuizzes - 1
             && incoming().totalScore <= existing().totalScore
@@ -269,6 +334,18 @@ service cloud.firestore {
             && incoming().totalCorrect <= existing().totalCorrect
             && incoming().totalQuestions <= existing().totalQuestions
             && incoming().totalTimeSeconds <= existing().totalTimeSeconds
+            && incoming().totalScore <= incoming().totalMaxScore
+            && incoming().totalCorrect <= incoming().totalQuestions
+            && (
+              incoming().totalQuizzes > 0
+              || (
+                incoming().totalScore == 0
+                && incoming().totalMaxScore == 0
+                && incoming().totalCorrect == 0
+                && incoming().totalQuestions == 0
+                && incoming().totalTimeSeconds == 0
+              )
+            )
           )
         );
 
@@ -306,32 +383,8 @@ service cloud.firestore {
         allow get: if isValidId(userId) && isValidId(docId) && docId == 'subscription' && isOwner(userId);
         allow list: if false;
 
-        allow create: if isVerified()
-          && isValidId(userId)
-          && isValidId(docId)
-          && docId == 'subscription'
-          && isOwner(userId)
-          && isValidBillingSubscription(incoming(), userId)
-          && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId));
-
-        allow update: if isVerified()
-          && isValidId(userId)
-          && isValidId(docId)
-          && docId == 'subscription'
-          && isOwner(userId)
-          && isValidBillingSubscription(incoming(), userId)
-          && incoming().uid == existing().uid
-          && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'planName',
-            'priceInr',
-            'orderId',
-            'paymentId',
-            'expiresAt',
-            'entitlementToken',
-            'updatedAt'
-          ]);
+        // Billing documents are written only by trusted server credentials.
+        allow create, update: if false;
 
         allow delete: if isVerified()
           && isValidId(userId)

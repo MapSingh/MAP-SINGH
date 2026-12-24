@@ -53,12 +53,23 @@ interface BillingStoreData {
   subscriptions: Record<string, SubscriptionRecord>;
   orders: Record<string, PaymentOrderRecord>;
   aiUsage: Record<string, DailyUsageEntry>;
+  processedPayments: Record<string, { orderId: string; uid: string; activatedAt: string }>;
 }
 
 export interface VerifiedFirebaseUser {
   uid: string;
   email: string;
   emailVerified: boolean;
+  signInProvider: string;
+}
+
+export class FirebaseAuthError extends Error {
+  readonly status: number;
+  constructor(message: string, status = 401) {
+    super(message);
+    this.name = 'FirebaseAuthError';
+    this.status = status;
+  }
 }
 
 export interface EntitlementTokenPayload {
@@ -68,7 +79,10 @@ export interface EntitlementTokenPayload {
   iat: number;
 }
 
-const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+const DEV_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+const TOKEN_CACHE_TTL_MS = 60_000;
+const tokenCache = new Map<string, { user: VerifiedFirebaseUser; expiresAt: number }>();
+const tokenLookupWindows = new Map<string, number[]>();
 
 function parsePositiveInt(raw: string | undefined, fallback: number, min: number, max: number): number {
   if (!raw || raw.trim() === '') return fallback;
@@ -87,8 +101,12 @@ export function getServerBillingConfig(env: NodeJS.ProcessEnv = process.env): Se
     .map((s) => s.trim().toLowerCase())
     .filter((s) => s.includes('@'));
 
-  const entitlementSecret =
-    env.ENTITLEMENT_SECRET?.trim() || keySecret || EPHEMERAL_FALLBACK_SECRET;
+  const configuredSecret = env.ENTITLEMENT_SECRET?.trim() || '';
+  const isProd = env.NODE_ENV === 'production';
+  if (isProd && configuredSecret.length < 32) {
+    throw new Error('ENTITLEMENT_SECRET must be set to at least 32 characters in production.');
+  }
+  const entitlementSecret = configuredSecret || DEV_FALLBACK_SECRET;
 
   return {
     razorpayEnabled,
@@ -208,11 +226,41 @@ export function verifyEntitlementToken(
   }
 }
 
+function tokenCacheKey(idToken: string): string {
+  return crypto.createHash('sha256').update(idToken).digest('hex');
+}
+
+function allowTokenLookup(ipKey: string, maxPerMinute = 60, nowMs = Date.now()): boolean {
+  const cutoff = nowMs - 60_000;
+  const prev = (tokenLookupWindows.get(ipKey) ?? []).filter((t) => t > cutoff);
+  if (prev.length >= maxPerMinute) {
+    tokenLookupWindows.set(ipKey, prev);
+    return false;
+  }
+  prev.push(nowMs);
+  tokenLookupWindows.set(ipKey, prev);
+  return true;
+}
+
 export async function verifyFirebaseIdToken(
   idToken: string | null | undefined,
   firebaseApiKey: string | null | undefined,
+  lookupIp = 'unknown',
 ): Promise<VerifiedFirebaseUser | null> {
   if (!idToken || !firebaseApiKey || idToken.length > 4096) return null;
+
+  const cacheKey = tokenCacheKey(idToken);
+  const cached = tokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
+  }
+
+  if (!allowTokenLookup(lookupIp)) {
+    throw new FirebaseAuthError('Too many sign-in checks. Please wait a moment and try again.', 429);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const resp = await fetch(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseApiKey)}`,
@@ -220,22 +268,53 @@ export async function verifyFirebaseIdToken(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken }),
+        signal: controller.signal,
       },
     );
-    if (!resp.ok) return null;
+    if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+      return null;
+    }
+    if (!resp.ok) {
+      throw new FirebaseAuthError('Unable to verify sign-in right now. Please try again.', 503);
+    }
     const data = (await resp.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        providerUserInfo?: Array<{ providerId?: string }>;
+      }>;
     };
     const user = data.users?.[0];
     if (!user?.localId) return null;
-    return {
+    const providers = Array.isArray(user.providerUserInfo) ? user.providerUserInfo : [];
+    const signInProvider = providers.some((p) => p.providerId === 'google.com')
+      ? 'google.com'
+      : (providers[0]?.providerId ?? '');
+    const verified: VerifiedFirebaseUser = {
       uid: user.localId,
       email: (user.email ?? '').toLowerCase(),
       emailVerified: Boolean(user.emailVerified),
+      signInProvider,
     };
-  } catch {
-    return null;
+    tokenCache.set(cacheKey, { user: verified, expiresAt: Date.now() + TOKEN_CACHE_TTL_MS });
+    if (tokenCache.size > 5000) {
+      const now = Date.now();
+      for (const [key, entry] of tokenCache.entries()) {
+        if (entry.expiresAt <= now) tokenCache.delete(key);
+      }
+    }
+    return verified;
+  } catch (err) {
+    if (err instanceof FirebaseAuthError) throw err;
+    throw new FirebaseAuthError('Unable to verify sign-in right now. Please try again.', 503);
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+export function isEligibleStudent(user: VerifiedFirebaseUser | null): user is VerifiedFirebaseUser {
+  return Boolean(user && user.emailVerified && user.signInProvider === 'google.com' && user.email);
 }
 
 // Persistent JSON billing/quota store (falls back cleanly to in-memory if FS is read-only)
@@ -245,7 +324,7 @@ export class BillingStore {
   private burstWindows = new Map<string, number[]>();
 
   constructor(storeDir?: string) {
-    const dir = storeDir ?? path.resolve(process.cwd(), '.data');
+    const dir = storeDir ?? process.env.BILLING_STORE_PATH?.trim() ?? path.resolve(process.cwd(), '.data');
     this.filePath = path.join(dir, 'billing-store.json');
     this.data = this.load();
   }
@@ -259,12 +338,13 @@ export class BillingStore {
           subscriptions: parsed.subscriptions ?? {},
           orders: parsed.orders ?? {},
           aiUsage: parsed.aiUsage ?? {},
+          processedPayments: parsed.processedPayments ?? {},
         };
       }
     } catch {
       // Corrupt or unreadable file — start fresh in memory
     }
-    return { subscriptions: {}, orders: {}, aiUsage: {} };
+    return { subscriptions: {}, orders: {}, aiUsage: {}, processedPayments: {} };
   }
 
   private persist(): void {
@@ -273,8 +353,8 @@ export class BillingStore {
       const tmp = `${this.filePath}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8');
       fs.renameSync(tmp, this.filePath);
-    } catch {
-      // Ignore write failures on ephemeral/read-only containers; memory state stays authoritative for process lifetime
+    } catch (err) {
+      console.error('[billing-store] Failed to persist billing state:', err instanceof Error ? err.message : err);
     }
   }
 
@@ -298,6 +378,20 @@ export class BillingStore {
     now?: Date;
   }): SubscriptionRecord {
     const now = params.now ?? new Date();
+    const existingOrder = this.data.orders[params.orderId];
+    const processed = this.data.processedPayments[params.paymentId];
+    if (
+      (existingOrder?.status === 'paid' && existingOrder.paymentId === params.paymentId) ||
+      (processed && processed.orderId === params.orderId && processed.uid === params.uid)
+    ) {
+      const current = this.data.subscriptions[params.uid];
+      if (current) return current;
+    }
+    if (processed && (processed.orderId !== params.orderId || processed.uid !== params.uid)) {
+      const current = this.data.subscriptions[processed.uid];
+      if (current) return current;
+    }
+
     const existingSub = this.data.subscriptions[params.uid];
     const baseMs =
       existingSub && Date.parse(existingSub.expiresAt) > now.getTime()
@@ -323,6 +417,11 @@ export class BillingStore {
       order.status = 'paid';
       order.paymentId = params.paymentId;
     }
+    this.data.processedPayments[params.paymentId] = {
+      orderId: params.orderId,
+      uid: params.uid,
+      activatedAt: now.toISOString(),
+    };
 
     this.persist();
     return sub;
@@ -396,6 +495,10 @@ export class BillingStore {
       delete this.data.aiUsage[subjectKey];
     }
     this.persist();
+  }
+
+  getProcessedPayment(paymentId: string): { orderId: string; uid: string; activatedAt: string } | null {
+    return this.data.processedPayments[paymentId] ?? null;
   }
 
   checkBurstRateLimit(ipKey: string, maxPerMinute = 20, nowMs: number = Date.now()): boolean {

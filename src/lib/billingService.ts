@@ -137,6 +137,9 @@ export async function fetchBillingStatus(user: User | null): Promise<BillingStat
     const resp = await fetch('/api/billing/status', { headers });
     if (!resp.ok) return DEFAULT_BILLING_STATUS;
     const data = (await resp.json()) as Partial<BillingStatusResponse>;
+    if (user && typeof data.entitlementToken === 'string' && data.entitlementToken.length >= 20) {
+      saveStoredEntitlementToken(user.uid, data.entitlementToken);
+    }
 
     // If localStorage had an expired/rejected token, check Firestore once for a newer renewal
     if (user && !data.isPremium && entToken) {

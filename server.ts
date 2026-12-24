@@ -27,9 +27,12 @@ import {
   verifyRazorpaySignature,
   verifyRazorpayWebhookSignature,
   BillingStore,
+  FirebaseAuthError,
+  isEligibleStudent,
   type ServerBillingConfig,
   type VerifiedFirebaseUser,
 } from './src/utils/serverBilling';
+import { buildQuestionCacheKey } from './src/utils/questionTranslation';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -483,11 +486,13 @@ function readFirebasePublicApiKey(): string | null {
 const FIREBASE_PUBLIC_API_KEY = readFirebasePublicApiKey();
 
 function getClientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim().slice(0, 64);
+  if (process.env.TRUST_PROXY === '1') {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim()) {
+      return fwd.split(',')[0].trim().slice(0, 64);
+    }
   }
-  return (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+  return (req.socket.remoteAddress || req.ip || 'unknown').slice(0, 64);
 }
 
 function extractBearerToken(req: Request): string | null {
@@ -510,15 +515,16 @@ async function resolveCallerBilling(
   aiDailyLimit: number;
 }> {
   const bearer = extractBearerToken(req);
-  const user = bearer ? await verifyFirebaseIdToken(bearer, FIREBASE_PUBLIC_API_KEY) : null;
   const ip = getClientIp(req);
+  const rawUser = bearer ? await verifyFirebaseIdToken(bearer, FIREBASE_PUBLIC_API_KEY, ip) : null;
+  const user = isEligibleStudent(rawUser) ? rawUser : null;
 
   let isPremium = false;
   let planExpiresAt: string | null = null;
   let planSource: 'razorpay' | 'admin' | null = null;
 
   if (user) {
-    if (user.emailVerified && cfg.adminEmails.includes(user.email)) {
+    if (cfg.adminEmails.includes(user.email)) {
       isPremium = true;
       planSource = 'admin';
     } else {
@@ -545,9 +551,52 @@ async function resolveCallerBilling(
   return { user, isPremium, planExpiresAt, planSource, subjectKey, aiDailyLimit };
 }
 
+async function resolveCallerOrReject(
+  req: Request,
+  res: Response,
+  cfg: ServerBillingConfig,
+): Promise<Awaited<ReturnType<typeof resolveCallerBilling>> | null> {
+  try {
+    return await resolveCallerBilling(req, cfg);
+  } catch (err) {
+    if (err instanceof FirebaseAuthError) {
+      res.status(err.status).json({ error: err.message, code: 'AUTH_CHECK_FAILED' });
+      return null;
+    }
+    throw err;
+  }
+}
+
+async function fetchCapturedRazorpayPayment(
+  paymentId: string,
+  keyId: string,
+  keySecret: string,
+): Promise<{ orderId: string; amount: number; status: string } | null> {
+  const basicAuth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+  const resp = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+    headers: { Authorization: `Basic ${basicAuth}` },
+  });
+  if (!resp.ok) return null;
+  const data = (await resp.json()) as { order_id?: string; amount?: number; status?: string };
+  if (typeof data.order_id !== 'string' || typeof data.amount !== 'number' || typeof data.status !== 'string') {
+    return null;
+  }
+  return { orderId: data.order_id, amount: data.amount, status: data.status };
+}
+
 async function startServer() {
+  getServerBillingConfig();
   const app = express();
-  app.set('trust proxy', 1);
+  if (process.env.TRUST_PROXY === '1') {
+    app.set('trust proxy', 1);
+  }
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
   app.use(
     express.json({
       limit: '128kb',
@@ -567,17 +616,37 @@ async function startServer() {
     res.json(toPublicBillingConfig(cfg));
   });
 
-  // Authenticated/guest billing status + live AI quota for today (IST)
   app.get('/api/billing/status', async (req: Request, res: Response) => {
     const cfg = getServerBillingConfig();
-    const caller = await resolveCallerBilling(req, cfg);
+    const caller = await resolveCallerOrReject(req, res, cfg);
+    if (!caller) return;
+    if (!caller.user) {
+      res.status(401).json({
+        error: 'Please sign in with Google to view billing status.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
     const today = billingStore.getAiUsageToday(caller.subjectKey);
+    const entitlementToken =
+      caller.isPremium && caller.planExpiresAt
+        ? signEntitlementToken(
+            {
+              uid: caller.user.uid,
+              expiresAt: caller.planExpiresAt,
+              orderId: billingStore.getActiveSubscription(caller.user.uid)?.orderId ?? 'admin',
+              iat: Date.now(),
+            },
+            cfg.entitlementSecret,
+          )
+        : null;
     res.json({
       ...toPublicBillingConfig(cfg),
       isPremium: caller.isPremium,
       planExpiresAt: caller.planExpiresAt,
       planSource: caller.planSource,
-      authenticated: Boolean(caller.user),
+      authenticated: true,
+      entitlementToken,
       aiUsedToday: today.count,
       aiDailyLimit: caller.aiDailyLimit,
       aiRemainingToday: Math.max(0, caller.aiDailyLimit - today.count),
@@ -588,20 +657,20 @@ async function startServer() {
   // Create real Razorpay order (price strictly taken from server PREMIUM_PRICE_INR)
   app.post('/api/payments/razorpay/create-order', async (req: Request, res: Response) => {
     const cfg = getServerBillingConfig();
+    const caller = await resolveCallerOrReject(req, res, cfg);
+    if (!caller) return;
+    if (!caller.user) {
+      res.status(401).json({
+        error: 'Please sign in with Google before purchasing AtlasQuiz Pro.',
+        code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
     if (!cfg.razorpayEnabled || !cfg.razorpayKeyId || !cfg.razorpayKeySecret) {
       res.status(503).json({
         error:
           'Online payments are not configured yet. The site owner needs to add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings > Secrets.',
         code: 'RAZORPAY_NOT_CONFIGURED',
-      });
-      return;
-    }
-
-    const caller = await resolveCallerBilling(req, cfg);
-    if (!caller.user) {
-      res.status(401).json({
-        error: 'Please sign in with Google before purchasing AtlasQuiz Pro.',
-        code: 'AUTH_REQUIRED',
       });
       return;
     }
@@ -673,19 +742,19 @@ async function startServer() {
   // Verify Razorpay payment signature (timing-safe HMAC-SHA256) and activate Pro
   app.post('/api/payments/razorpay/verify', async (req: Request, res: Response) => {
     const cfg = getServerBillingConfig();
-    if (!cfg.razorpayEnabled || !cfg.razorpayKeySecret) {
-      res.status(503).json({
-        error: 'Online payments are not configured on the server.',
-        code: 'RAZORPAY_NOT_CONFIGURED',
-      });
-      return;
-    }
-
-    const caller = await resolveCallerBilling(req, cfg);
+    const caller = await resolveCallerOrReject(req, res, cfg);
+    if (!caller) return;
     if (!caller.user) {
       res.status(401).json({
         error: 'Please sign in with Google to verify your payment.',
         code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+    if (!cfg.razorpayEnabled || !cfg.razorpayKeySecret) {
+      res.status(503).json({
+        error: 'Online payments are not configured on the server.',
+        code: 'RAZORPAY_NOT_CONFIGURED',
       });
       return;
     }
@@ -753,6 +822,29 @@ async function startServer() {
       return;
     }
 
+    if (!cfg.razorpayKeyId) {
+      res.status(503).json({ error: 'Online payments are not configured on the server.' });
+      return;
+    }
+    try {
+      const payment = await fetchCapturedRazorpayPayment(paymentId, cfg.razorpayKeyId, cfg.razorpayKeySecret);
+      const expectedPaise = (existingOrder?.amountPaise ?? orderPriceInr * 100);
+      if (!payment || payment.status !== 'captured' || payment.orderId !== orderId || payment.amount !== expectedPaise) {
+        res.status(400).json({ error: 'Payment is not a captured Razorpay payment for this order.' });
+        return;
+      }
+    } catch (err) {
+      console.error('[razorpay/verify] Payment lookup failed:', err);
+      res.status(502).json({ error: 'Unable to confirm payment right now. Please retry.' });
+      return;
+    }
+
+    const already = billingStore.getProcessedPayment(paymentId);
+    if (already && already.uid !== caller.user.uid) {
+      res.status(403).json({ error: 'Payment order does not match your account.' });
+      return;
+    }
+
     const sub = billingStore.markOrderPaidAndActivateSubscription({
       orderId,
       paymentId,
@@ -815,6 +907,19 @@ async function startServer() {
       const orderId = entity?.order_id;
       const paymentId = entity?.id;
       if (orderId && paymentId) {
+        if (cfg.razorpayKeyId && cfg.razorpayKeySecret) {
+          try {
+            const payment = await fetchCapturedRazorpayPayment(paymentId, cfg.razorpayKeyId, cfg.razorpayKeySecret);
+            if (!payment || payment.status !== 'captured' || payment.orderId !== orderId) {
+              res.status(400).json({ error: 'Webhook payment is not captured for this order.' });
+              return;
+            }
+          } catch (err) {
+            console.error('[razorpay/webhook] Payment lookup failed:', err);
+            res.status(502).json({ error: 'Unable to confirm webhook payment right now.' });
+            return;
+          }
+        }
         const order = billingStore.getOrder(orderId);
         if (order) {
           billingStore.markOrderPaidAndActivateSubscription({
@@ -865,13 +970,6 @@ async function startServer() {
   });
 
   app.post('/api/coach', async (req: Request, res: Response) => {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({
-        error: 'The AI Coach service is not configured yet. Please check Settings > Secrets.',
-      });
-      return;
-    }
-
     const ip = getClientIp(req);
     if (!billingStore.checkBurstRateLimit(ip, 20)) {
       res.status(429).json({
@@ -882,11 +980,18 @@ async function startServer() {
     }
 
     const cfg = getServerBillingConfig();
-    const caller = await resolveCallerBilling(req, cfg);
+    const caller = await resolveCallerOrReject(req, res, cfg);
+    if (!caller) return;
     if (!caller.user) {
       res.status(401).json({
         error: 'Please sign in with Google to use the AI Coach.',
         code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'The AI Coach service is not configured yet. Please check Settings > Secrets.',
       });
       return;
     }
@@ -1072,13 +1177,6 @@ async function startServer() {
   });
 
   app.post('/api/coach/generate-questions', async (req: Request, res: Response) => {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({
-        error: 'The AI Coach service is not configured yet. Please check Settings > Secrets.',
-      });
-      return;
-    }
-
     const ip = getClientIp(req);
     if (!billingStore.checkBurstRateLimit(ip, 20)) {
       res.status(429).json({
@@ -1089,11 +1187,18 @@ async function startServer() {
     }
 
     const cfg = getServerBillingConfig();
-    const caller = await resolveCallerBilling(req, cfg);
+    const caller = await resolveCallerOrReject(req, res, cfg);
+    if (!caller) return;
     if (!caller.user) {
       res.status(401).json({
         error: 'Please sign in with Google to generate AI questions.',
         code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'The AI Coach service is not configured yet. Please check Settings > Secrets.',
       });
       return;
     }
@@ -1264,11 +1369,19 @@ async function startServer() {
     }
 
     const cfg = getServerBillingConfig();
-    const caller = await resolveCallerBilling(req, cfg);
+    const caller = await resolveCallerOrReject(req, res, cfg);
+    if (!caller) return;
     if (!caller.user) {
       res.status(401).json({
         error: 'Please sign in with Google to translate quiz questions.',
         code: 'AUTH_REQUIRED',
+      });
+      return;
+    }
+    if (!billingStore.checkBurstRateLimit(`tr:${caller.user.uid}`, 20)) {
+      res.status(429).json({
+        error: 'Too many translation requests in a minute. Please pause briefly.',
+        code: 'RATE_LIMIT',
       });
       return;
     }
@@ -1278,13 +1391,14 @@ async function startServer() {
       .map((item) => {
         if (!item || typeof item !== 'object') return null;
         const rec = item as Record<string, unknown>;
-        const key = typeof rec.key === 'string' ? rec.key.trim().slice(0, 140) : '';
+        const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 140) : '';
         const prompt = typeof rec.prompt === 'string' ? rec.prompt.trim().slice(0, 700) : '';
         const hint = typeof rec.hint === 'string' ? rec.hint.trim().slice(0, 500) : '';
         const explanation =
           typeof rec.explanation === 'string' ? rec.explanation.trim().slice(0, 900) : '';
-        if (!key || !prompt) return null;
-        const out: Record<string, unknown> = { key, prompt, hint, explanation };
+        if (!id || !prompt) return null;
+        const key = buildQuestionCacheKey({ id, prompt, hint });
+        const out: Record<string, unknown> = { key, id, prompt, hint, explanation };
         if (typeof rec.topic === 'string' && rec.topic.trim()) {
           out.topic = rec.topic.trim().slice(0, 120);
         }

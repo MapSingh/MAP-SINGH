@@ -59,12 +59,9 @@ export interface QuizAttemptRecord {
   completedAtIso: string;
 }
 
-const LOCAL_PROFILE_KEY = 'atlasquiz_guest_profile_v1';
-const LOCAL_ATTEMPTS_KEY = 'atlasquiz_guest_attempts_v1';
-
 export function getDefaultGuestProfile(): StudentProfile {
   return {
-    uid: 'guest-local',
+    uid: '',
     displayName: 'Student',
     email: '',
     studentClass: 9,
@@ -76,84 +73,6 @@ export function getDefaultGuestProfile(): StudentProfile {
     totalTimeSeconds: 0,
     practicedMapIds: [],
   };
-}
-
-export function loadGuestState(): { profile: StudentProfile; attempts: QuizAttemptRecord[] } {
-  try {
-    const rawProfile = localStorage.getItem(LOCAL_PROFILE_KEY);
-    const rawAttempts = localStorage.getItem(LOCAL_ATTEMPTS_KEY);
-    const profile: StudentProfile = rawProfile
-      ? { ...getDefaultGuestProfile(), ...JSON.parse(rawProfile) }
-      : getDefaultGuestProfile();
-    const attempts: QuizAttemptRecord[] = rawAttempts ? JSON.parse(rawAttempts) : [];
-    return { profile, attempts: Array.isArray(attempts) ? attempts : [] };
-  } catch {
-    return { profile: getDefaultGuestProfile(), attempts: [] };
-  }
-}
-
-export function saveGuestProfile(profile: StudentProfile): void {
-  try {
-    localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(profile));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export function saveGuestAttempt(
-  attempt: Omit<QuizAttemptRecord, 'userId' | 'completedAtIso'>,
-): { profile: StudentProfile; attempts: QuizAttemptRecord[] } {
-  const current = loadGuestState();
-  const record: QuizAttemptRecord = {
-    ...attempt,
-    userId: 'guest-local',
-    completedAtIso: new Date().toISOString(),
-  };
-  const attempts = [record, ...current.attempts].slice(0, 100);
-  const profile: StudentProfile = {
-    ...current.profile,
-    totalQuizzes: current.profile.totalQuizzes + 1,
-    totalScore: current.profile.totalScore + record.score,
-    totalMaxScore: current.profile.totalMaxScore + record.maxScore,
-    totalCorrect: current.profile.totalCorrect + record.correctCount,
-    totalQuestions: current.profile.totalQuestions + record.totalQuestions,
-    totalTimeSeconds: current.profile.totalTimeSeconds + record.timeSeconds,
-  };
-  try {
-    localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(profile));
-    localStorage.setItem(LOCAL_ATTEMPTS_KEY, JSON.stringify(attempts));
-  } catch {
-    // Ignore storage quota errors
-  }
-  return { profile, attempts };
-}
-
-export function deleteGuestAttempt(attemptId: string): {
-  profile: StudentProfile;
-  attempts: QuizAttemptRecord[];
-} {
-  const current = loadGuestState();
-  const nextAttempts = current.attempts.filter((a) => a.id !== attemptId);
-  const nextProfile: StudentProfile = {
-    ...current.profile,
-    practicedMapIds: normalizePracticedMapIds([
-      ...(current.profile.practicedMapIds ?? []),
-      ...current.attempts.map((a) => a.regionId),
-    ]),
-    totalQuizzes: nextAttempts.length,
-    totalScore: nextAttempts.reduce((sum, a) => sum + Math.max(0, a.score), 0),
-    totalMaxScore: nextAttempts.reduce((sum, a) => sum + Math.max(0, a.maxScore), 0),
-    totalCorrect: nextAttempts.reduce((sum, a) => sum + Math.max(0, a.correctCount), 0),
-    totalQuestions: nextAttempts.reduce((sum, a) => sum + Math.max(0, a.totalQuestions), 0),
-    totalTimeSeconds: nextAttempts.reduce((sum, a) => sum + Math.max(0, a.timeSeconds), 0),
-  };
-  try {
-    localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(nextProfile));
-    localStorage.setItem(LOCAL_ATTEMPTS_KEY, JSON.stringify(nextAttempts));
-  } catch {
-    // Ignore storage quota errors
-  }
-  return { profile: nextProfile, attempts: nextAttempts };
 }
 
 function generateAttemptId(): string {
@@ -268,7 +187,7 @@ export async function fetchCloudAttempts(userId: string): Promise<QuizAttemptRec
       collection(db, attemptsPath),
       where('userId', '==', userId),
       orderBy('completedAt', 'desc'),
-      limit(50),
+      limit(500),
     );
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
@@ -367,6 +286,7 @@ export async function deleteCloudAttempt(
         totalCorrect: nextTotals.totalCorrect,
         totalQuestions: nextTotals.totalQuestions,
         totalTimeSeconds: nextTotals.totalTimeSeconds,
+        lastDeletedAttemptId: attempt.id,
         updatedAt: serverTimestamp(),
       });
     }
@@ -385,15 +305,17 @@ export async function deleteCloudAttempt(
 export async function deleteAllUserCloudData(userId: string): Promise<void> {
   const attemptsPath = `users/${userId}/attempts`;
   try {
-    // Delete attempts in bounded chunks
-    const q = query(collection(db, attemptsPath), where('userId', '==', userId), limit(200));
-    const snap = await getDocs(q);
-    if (!snap.empty) {
+    // Delete every attempt page until the collection is empty.
+    for (let page = 0; page < 50; page++) {
+      const q = query(collection(db, attemptsPath), where('userId', '==', userId), limit(200));
+      const snap = await getDocs(q);
+      if (snap.empty) break;
       const batch = writeBatch(db);
       for (const d of snap.docs) {
         batch.delete(d.ref);
       }
       await batch.commit();
+      if (snap.size < 200) break;
     }
 
     // Delete billing token doc if present
