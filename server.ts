@@ -42,7 +42,9 @@ const __dirname = path.dirname(__filename);
 const rawPort = Number.parseInt(process.env.PORT ?? '', 10);
 const PORT = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 3000;
 const isProd =
-  process.env.NODE_ENV === 'production' || path.basename(__filename) === 'server.js';
+  process.env.NODE_ENV === 'production' ||
+  process.env.VERCEL === '1' ||
+  path.basename(__filename) === 'server.js';
 
 const REGION_CATALOG_TEXT = REGIONS.map((r) => `${r.id} (${r.name})`).join(', ');
 const EXAM_CATALOG_TEXT = EXAM_TRACKS.map((t) => `${t.id}: ${t.label}`).join('; ');
@@ -466,7 +468,7 @@ function readFirebasePublicApiKey(): string | null {
 const FIREBASE_PUBLIC_API_KEY = readFirebasePublicApiKey();
 
 function getClientIp(req: Request): string {
-  if (process.env.TRUST_PROXY === '1') {
+  if (process.env.TRUST_PROXY === '1' || process.env.VERCEL === '1') {
     const fwd = req.headers['x-forwarded-for'];
     if (typeof fwd === 'string' && fwd.trim()) {
       return fwd.split(',')[0].trim().slice(0, 64);
@@ -581,7 +583,7 @@ async function startServer() {
     }
   }
   const app = express();
-  if (process.env.TRUST_PROXY === '1') {
+  if (process.env.TRUST_PROXY === '1' || process.env.VERCEL === '1') {
     app.set('trust proxy', 1);
   }
   app.use(compression());
