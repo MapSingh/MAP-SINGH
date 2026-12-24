@@ -567,12 +567,16 @@ async function fetchCapturedRazorpayPayment(
 async function startServer() {
   getServerBillingConfig();
   if (isProd) {
-    billingStore.assertWritable();
+    try {
+      billingStore.assertWritable();
+    } catch (err) {
+      console.warn('[billing] Persistent billing store is not writable:', err instanceof Error ? err.message : err);
+    }
     if (!getAdminFirestore()) {
-      throw new Error('FIREBASE_SERVICE_ACCOUNT is required in production so billing documents can be written server-side.');
+      console.warn('[billing] FIREBASE_SERVICE_ACCOUNT is missing; Pro documents cannot be written until it is set.');
     }
     if (!isAiConfigured()) {
-      throw new Error('OPENROUTER_API_KEY is required in production for AI Coach and Hindi translation.');
+      console.warn('[ai] OPENROUTER_API_KEY is missing; AI Coach stays unavailable until it is set.');
     }
   }
   const app = express();

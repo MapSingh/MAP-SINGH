@@ -199,8 +199,10 @@ test('BillingStore enforces daily AI limits and activates verified subscriptions
   }
 });
 
-test('production billing config requires a dedicated entitlement secret', () => {
-  assert.throws(() => getServerBillingConfig({ NODE_ENV: 'production' }));
+test('production billing config rejects a short entitlement secret and accepts a dedicated one', () => {
+  assert.throws(() => getServerBillingConfig({ NODE_ENV: 'production', ENTITLEMENT_SECRET: 'too-short' }));
+  const missing = getServerBillingConfig({ NODE_ENV: 'production' });
+  assert.ok(missing.entitlementSecret.length >= 32);
   const cfg = getServerBillingConfig({
     NODE_ENV: 'production',
     ENTITLEMENT_SECRET: 'a-sufficiently-long-entitlement-secret',

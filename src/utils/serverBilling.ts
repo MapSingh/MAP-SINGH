@@ -103,8 +103,11 @@ export function getServerBillingConfig(env: NodeJS.ProcessEnv = process.env): Se
 
   const configuredSecret = env.ENTITLEMENT_SECRET?.trim() || '';
   const isProd = env.NODE_ENV === 'production';
+  if (isProd && configuredSecret.length > 0 && configuredSecret.length < 32) {
+    throw new Error('ENTITLEMENT_SECRET must be at least 32 characters when it is set.');
+  }
   if (isProd && configuredSecret.length < 32) {
-    throw new Error('ENTITLEMENT_SECRET must be set to at least 32 characters in production.');
+    console.warn('[billing] ENTITLEMENT_SECRET is missing; using a process-only fallback until a permanent secret is set.');
   }
   const entitlementSecret = configuredSecret || DEV_FALLBACK_SECRET;
 
