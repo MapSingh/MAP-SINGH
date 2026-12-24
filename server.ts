@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import compression from 'compression';
 import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -578,6 +579,7 @@ async function startServer() {
   if (process.env.TRUST_PROXY === '1') {
     app.set('trust proxy', 1);
   }
+  app.use(compression());
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -1638,10 +1640,30 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.includes('/assets/') || /\/workbox-[^/]+\.js$/.test(normalized)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            return;
+          }
+          if (
+            normalized.endsWith('/index.html') ||
+            normalized.endsWith('/sw.js') ||
+            normalized.endsWith('/manifest.webmanifest')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache');
+            return;
+          }
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+        },
+      }),
+    );
     app.get('*', (_req: Request, res: Response) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Build output missing. Run npm run build first.');

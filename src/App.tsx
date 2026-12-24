@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   deleteUser,
   getRedirectResult,
@@ -9,25 +9,34 @@ import {
   type User,
 } from 'firebase/auth';
 import { ArrowRight, Compass, Crown, ListChecks, Loader2, Lock, Map as MapIcon, Search, Sparkles } from 'lucide-react';
-import { AiTutorView } from './components/AiTutorView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ExamModeQuizView } from './components/ExamModeQuizView';
-import { ExploreMapView } from './components/ExploreMapView';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { LegalModal, type LegalTab } from './components/LegalModal';
 import { LoginModal } from './components/LoginModal';
 import { Header, type AppView } from './components/Header';
 import { LandingPage } from './components/LandingPage';
-import { MapQuizView } from './components/MapQuizView';
-import { McqQuizView } from './components/McqQuizView';
 import { MiniRegionMap } from './components/MiniRegionMap';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { ProfileView } from './components/ProfileView';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { PyqModeView } from './components/PyqModeView';
-import { QuizResultsView } from './components/QuizResultsView';
-import { TopicPickerModal } from './components/TopicPickerModal';
-import { UpgradeModal } from './components/UpgradeModal';
+
+const AiTutorView = lazy(() => import('./components/AiTutorView').then((m) => ({ default: m.AiTutorView })));
+const ExamModeQuizView = lazy(() => import('./components/ExamModeQuizView').then((m) => ({ default: m.ExamModeQuizView })));
+const ExploreMapView = lazy(() => import('./components/ExploreMapView').then((m) => ({ default: m.ExploreMapView })));
+const GlobalSearchModal = lazy(() => import('./components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal })));
+const MapQuizView = lazy(() => import('./components/MapQuizView').then((m) => ({ default: m.MapQuizView })));
+const McqQuizView = lazy(() => import('./components/McqQuizView').then((m) => ({ default: m.McqQuizView })));
+const ProfileView = lazy(() => import('./components/ProfileView').then((m) => ({ default: m.ProfileView })));
+const PyqModeView = lazy(() => import('./components/PyqModeView').then((m) => ({ default: m.PyqModeView })));
+const QuizResultsView = lazy(() => import('./components/QuizResultsView').then((m) => ({ default: m.QuizResultsView })));
+const TopicPickerModal = lazy(() => import('./components/TopicPickerModal').then((m) => ({ default: m.TopicPickerModal })));
+const UpgradeModal = lazy(() => import('./components/UpgradeModal').then((m) => ({ default: m.UpgradeModal })));
+
+function ViewFallback() {
+  return (
+    <div className="min-h-[40vh] flex items-center justify-center text-sm text-slate-600">
+      Loading…
+    </div>
+  );
+}
 import { useLanguage } from './i18n/LanguageContext';
 import {
   clearStoredEntitlementToken,
@@ -970,6 +979,7 @@ function QuizApp() {
         </div>
       )}
 
+      <Suspense fallback={<ViewFallback />}>
       <main className="flex-1">
         {view === 'home' && (
           <div className="animate-view-enter">
@@ -1963,6 +1973,8 @@ function QuizApp() {
           onClose={() => setLegalModal((prev) => ({ ...prev, open: false }))}
         />
       )}
+
+      </Suspense>
 
       <OfflineIndicator />
     </div>
