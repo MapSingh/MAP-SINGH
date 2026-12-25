@@ -381,11 +381,11 @@ export function AiTutorView({
       } else if (aiMapQuestions.length >= 2) {
         const converted = convertMapPoolToMcqs(aiMapQuestions).map((mcq) => {
           const source = aiMapQuestions.find((q) => mcq.id === `mcq-map-${q.id}`);
-          const generated = generatedQuestionHindi({ ...mcq, id: `gen-${mcq.id}` });
+          const generated = generatedQuestionHindi(mcq);
           return {
             ...mcq,
             hindi: {
-              prompt: generated?.prompt ?? source?.hindi?.prompt,
+              prompt: source?.hindi?.prompt ?? generated?.prompt,
               hint: source?.hindi?.hint ?? generated?.hint,
               explanation: source?.hindi?.explanation ?? generated?.explanation,
               topic: source?.hindi?.topic ?? generated?.topic,

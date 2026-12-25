@@ -347,6 +347,7 @@ export function convertMapQuestionToMcq(q: MapQuestion): McqQuestion {
   const correctOptionId = keys[correctIndex >= 0 ? correctIndex : 0];
 
   const safePrompt = rewriteMapPromptToMcq(q.prompt, q.regionId, answer);
+  const preserveHindi = Boolean(q.hindi) && (q.id.startsWith('ai-') || q.id.startsWith('gen-'));
 
   return {
     id: `mcq-map-${q.id}`,
@@ -363,6 +364,16 @@ export function convertMapQuestionToMcq(q: MapQuestion): McqQuestion {
     sourceKind: q.sourceKind,
     sourceLabel: q.sourceLabel,
     examTags: q.examTags,
+    ...(preserveHindi && q.hindi
+      ? {
+          hindi: {
+            prompt: q.hindi.prompt,
+            hint: q.hindi.hint,
+            explanation: q.hindi.explanation,
+            topic: q.hindi.topic,
+          },
+        }
+      : {}),
   };
 }
 

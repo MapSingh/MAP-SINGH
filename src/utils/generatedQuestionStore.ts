@@ -7,6 +7,7 @@ import {
   normalizeFocusKey,
   questionPromptOverlap,
 } from './generatedQuestionFocus';
+import { questionHasCompleteHindi } from './hindiQuality';
 
 export interface StoredQuestionSet {
   id: string;
@@ -51,18 +52,15 @@ export class GeneratedQuestionStore {
     mode: 'map' | 'mcq' | 'both';
     studentPrompt: string;
     customFocus?: string;
+    examTrack?: string;
   }): Promise<StoredQuestionSet | null> {
     await this.ensureReady();
     const sets = await this.listForRegion(params.regionId);
     const matches = sets.filter((set) => {
       if (params.mode !== 'both' && set.mode !== 'both' && set.mode !== params.mode) return false;
-      return (
-        focusesAreSameRequest(params.studentPrompt, set.studentPrompt) ||
-        (params.customFocus
-          ? focusesAreSameRequest(params.studentPrompt, set.customFocus) &&
-            focusesAreSameRequest(params.customFocus, set.customFocus)
-          : false)
-      );
+      if (params.examTrack && set.examTrack && params.examTrack !== set.examTrack) return false;
+      if (![...set.mapQuestions, ...set.mcqQuestions].every(questionHasCompleteHindi)) return false;
+      return focusesAreSameRequest(params.studentPrompt, set.studentPrompt);
     });
     matches.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return matches[0] ?? null;
@@ -87,6 +85,10 @@ export class GeneratedQuestionStore {
   }
 
   async save(set: StoredQuestionSet): Promise<void> {
+    const questions = [...set.mapQuestions, ...set.mcqQuestions];
+    if (questions.length === 0 || !questions.every(questionHasCompleteHindi)) {
+      throw new Error('Refusing to store AI questions without complete Hindi.');
+    }
     await this.ensureReady();
     if (this.useDatabase) {
       await sql(

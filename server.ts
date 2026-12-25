@@ -37,7 +37,7 @@ import { buildQuestionCacheKey } from './src/utils/questionTranslation';
 import { generateJsonWithRetry, getAiProvider, isAiConfigured } from './src/utils/aiClient';
 import { GeneratedQuestionStore } from './src/utils/generatedQuestionStore';
 import type { MapQuestion, McqQuestion } from './src/data/questions';
-import { containsDevanagari } from './src/utils/questionTranslation';
+import { isUsableHindi, questionHasCompleteHindi } from './src/utils/hindiQuality';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -437,14 +437,7 @@ async function generateBespokeQuestionsForRegion(params: {
 }
 
 function questionNeedsHindi(q: MapQuestion | McqQuestion): boolean {
-  if (!q.hindi?.prompt || !containsDevanagari(q.hindi.prompt)) return true;
-  if (!q.hindi.hint || !containsDevanagari(q.hindi.hint)) return true;
-  if (!q.hindi.explanation || !containsDevanagari(q.hindi.explanation)) return true;
-  if (q.mode === 'mcq') {
-    const options = q.hindi.options ?? [];
-    return q.options.some((opt) => !options.find((hi) => hi.id === opt.id && hi.text.trim()));
-  }
-  return false;
+  return !questionHasCompleteHindi(q);
 }
 
 async function fillMissingHindi(
@@ -516,20 +509,24 @@ async function fillMissingHindi(
     }
     const apply = <T extends MapQuestion | McqQuestion>(q: T): T => {
       const hi = byKey.get(q.id);
-      if (!hi || typeof hi.prompt !== 'string' || !containsDevanagari(hi.prompt)) return q;
+      if (!hi || typeof hi.prompt !== 'string' || !isUsableHindi(hi.prompt, q.prompt)) return q;
+      if (typeof hi.hint !== 'string' || !isUsableHindi(hi.hint, q.hint)) return q;
+      if (typeof hi.explanation !== 'string' || !isUsableHindi(hi.explanation, q.explanation)) return q;
       return {
         ...q,
         hindi: {
           prompt: hi.prompt.trim(),
-          hint: typeof hi.hint === 'string' ? hi.hint.trim() : q.hint,
-          explanation: typeof hi.explanation === 'string' ? hi.explanation.trim() : q.explanation,
+          hint: hi.hint.trim(),
+          explanation: hi.explanation.trim(),
           ...(typeof hi.topic === 'string' ? { topic: hi.topic.trim() } : {}),
-          ...(typeof hi.targetName === 'string' ? { targetName: hi.targetName.trim() } : {}),
+          ...(typeof hi.targetName === 'string' && isUsableHindi(hi.targetName, q.mode === 'map' ? q.targetName : undefined)
+            ? { targetName: hi.targetName.trim() }
+            : {}),
           ...(Array.isArray(hi.options)
             ? {
                 options: hi.options
                   .filter((opt): opt is { id: string; text: string } =>
-                    Boolean(opt) && typeof opt.id === 'string' && typeof opt.text === 'string',
+                    Boolean(opt) && typeof opt.id === 'string' && typeof opt.text === 'string' && isUsableHindi(opt.text),
                   )
                   .map((opt) => ({ id: opt.id, text: opt.text.trim() })),
               }
@@ -566,6 +563,7 @@ async function resolveStoredOrFreshQuestions(params: {
       mode: params.mode,
       studentPrompt: params.studentPrompt,
       customFocus: params.customFocus,
+      examTrack: params.examTrack,
     });
     if (stored && (stored.mapQuestions.length > 0 || stored.mcqQuestions.length > 0)) {
       return {
@@ -599,8 +597,8 @@ async function resolveStoredOrFreshQuestions(params: {
   }
 
   const filled = await fillMissingHindi(mapQuestions, mcqQuestions);
-  mapQuestions = filled.mapQuestions;
-  mcqQuestions = filled.mcqQuestions;
+  mapQuestions = filled.mapQuestions.filter(questionHasCompleteHindi);
+  mcqQuestions = filled.mcqQuestions.filter(questionHasCompleteHindi);
 
   const prompts = [...mapQuestions.map((q) => q.prompt), ...mcqQuestions.map((q) => q.prompt)];
   const conflict = await generatedQuestionStore.findConflictingSet({
@@ -622,9 +620,11 @@ async function resolveStoredOrFreshQuestions(params: {
       ],
     });
     const refilled = await fillMissingHindi(regenerated.mapQuestions, regenerated.mcqQuestions);
-    if (refilled.mapQuestions.length + refilled.mcqQuestions.length > 0) {
-      mapQuestions = refilled.mapQuestions;
-      mcqQuestions = refilled.mcqQuestions;
+    const completeMap = refilled.mapQuestions.filter(questionHasCompleteHindi);
+    const completeMcq = refilled.mcqQuestions.filter(questionHasCompleteHindi);
+    if (completeMap.length + completeMcq.length > 0) {
+      mapQuestions = completeMap;
+      mcqQuestions = completeMcq;
     }
   }
 
@@ -1511,6 +1511,7 @@ async function startServer() {
         mode: body.mode === 'map' || body.mode === 'mcq' ? body.mode : 'both',
         studentPrompt: previewPrompt,
         customFocus: focus,
+        examTrack: typeof body.examTrack === 'string' ? body.examTrack.trim() : 'all',
       });
       if (stored) {
         res.json({

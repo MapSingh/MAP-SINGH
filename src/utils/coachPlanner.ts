@@ -332,7 +332,7 @@ function readHindiFields(
   if (typeof obj.topicHi === 'string' && containsDevanagari(obj.topicHi)) {
     hindi.topic = obj.topicHi.trim().slice(0, 80);
   }
-  if (typeof obj.targetNameHi === 'string' && obj.targetNameHi.trim()) {
+  if (typeof obj.targetNameHi === 'string' && containsDevanagari(obj.targetNameHi)) {
     hindi.targetName = obj.targetNameHi.trim().slice(0, 120);
   }
   const optionsHi = Array.isArray(obj.optionsHi) ? obj.optionsHi : [];
@@ -341,8 +341,11 @@ function readHindiFields(
       const text = typeof optionsHi[idx] === 'string' ? optionsHi[idx].trim().slice(0, 180) : '';
       return { id, text };
     });
-    if (options.every((opt) => opt.text.length > 0)) hindi.options = options;
+    if (options.every((opt) => opt.text.length > 0 && (containsDevanagari(opt.text) || /^[\d\s°′'".,:%+\-–—/()]+$/.test(opt.text)))) {
+      hindi.options = options;
+    }
   }
+  if (optionIds && !hindi.options) return undefined;
   return hindi;
 }
 

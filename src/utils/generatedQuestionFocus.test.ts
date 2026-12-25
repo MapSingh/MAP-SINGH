@@ -14,6 +14,10 @@ test('the same student request reuses one stored question set', () => {
     focusesAreSameRequest('iron ore mines of India', 'west flowing rivers of India'),
     false,
   );
+  assert.equal(focusesAreSameRequest('iron ore', 'iron ore mines of India'), false);
+  assert.equal(focusesAreSameRequest('class 12 dams of India', 'class 10 dams of India'), false);
+  assert.equal(focusesAreSameRequest('कर्क रेखा के राज्य', 'पश्चिम वाहिनी नदियाँ'), false);
+  assert.equal(focusesAreSameRequest('कर्क रेखा के राज्य', 'कर्क रेखा के राज्य'), true);
 });
 
 test('a new AI set is rejected when it copies another prompt’s questions', () => {

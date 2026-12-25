@@ -32,6 +32,7 @@ test('stored AI questions are reused for the same request and kept apart for a d
           prompt: 'इस रेखा से कटे सबसे पश्चिमी राज्य पर क्लिक करें।',
           hint: 'यहाँ कच्छ का रण है।',
           explanation: 'कर्क रेखा गुजरात से भारत में प्रवेश करती है।',
+          targetName: 'गुजरात',
         },
       },
     ],
