@@ -16,6 +16,11 @@ import type { QuizAttemptRecord, StudentProfile } from '../lib/profileService';
 import { computeTopicWeakness, type NegativeMarkingScheme } from './examTools';
 import type { SourceFilter } from './quizLogic';
 import { containsDevanagari, type TranslatedQuestionFields } from './questionTranslation';
+import {
+  readMigratedStorageItem,
+  removeMigratedStorageItem,
+  writeMigratedStorageItem,
+} from './browserStorage';
 
 export interface MapUnitLite {
   id: string;
@@ -670,15 +675,15 @@ export function getCoachStarterPrompts(
   return prompts.slice(0, 4);
 }
 
-const COACH_STORAGE_KEY = 'atlasquiz_coach_messages_v1';
-const COACH_REGION_STORAGE_KEY = 'atlasquiz_coach_region_v1';
+const COACH_STORAGE_SUFFIX = 'coach_messages_v1';
+const COACH_REGION_STORAGE_SUFFIX = 'coach_region_v1';
 const MAX_STORED_MESSAGES = 40;
 const MAX_STORED_CUSTOM_PLANS = 4;
 
 export function loadStoredCoachMessages(): CoachChatMessage[] | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(COACH_STORAGE_KEY);
+    const raw = readMigratedStorageItem(COACH_STORAGE_SUFFIX);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
@@ -715,7 +720,7 @@ export function saveStoredCoachMessages(messages: CoachChatMessage[]): void {
       const { customMapQuestions: _m, customMcqQuestions: _q, ...restPlan } = m.sessionPlan;
       return { ...m, sessionPlan: restPlan };
     }).reverse();
-    window.localStorage.setItem(COACH_STORAGE_KEY, JSON.stringify(compacted));
+    writeMigratedStorageItem(COACH_STORAGE_SUFFIX, JSON.stringify(compacted));
   } catch {
     // ignore storage quota errors
   }
@@ -724,7 +729,7 @@ export function saveStoredCoachMessages(messages: CoachChatMessage[]): void {
 export function clearStoredCoachMessages(): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.removeItem(COACH_STORAGE_KEY);
+    removeMigratedStorageItem(COACH_STORAGE_SUFFIX);
   } catch {
     // ignore
   }
@@ -733,7 +738,7 @@ export function clearStoredCoachMessages(): void {
 export function loadStoredCoachRegion(): string | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(COACH_REGION_STORAGE_KEY);
+    const raw = readMigratedStorageItem(COACH_REGION_STORAGE_SUFFIX);
     return raw && REGION_BY_ID[raw] ? raw : null;
   } catch {
     return null;
@@ -744,7 +749,7 @@ export function saveStoredCoachRegion(regionId: string): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     if (REGION_BY_ID[regionId]) {
-      window.localStorage.setItem(COACH_REGION_STORAGE_KEY, regionId);
+      writeMigratedStorageItem(COACH_REGION_STORAGE_SUFFIX, regionId);
     }
   } catch {
     // ignore

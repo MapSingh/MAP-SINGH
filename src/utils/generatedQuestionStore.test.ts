@@ -6,7 +6,7 @@ import test from 'node:test';
 import { GeneratedQuestionStore } from './generatedQuestionStore';
 
 test('stored AI questions are reused for the same request and kept apart for a different request', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlasquiz-qs-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mapsingh-qs-'));
   const store = new GeneratedQuestionStore(dir);
   await store.save({
     id: 'qs-1',

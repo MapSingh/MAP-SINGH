@@ -343,7 +343,7 @@ async function createJsonInteractionWithRetry(
   systemInstruction: string,
   schema: Record<string, unknown>,
   maxRetries = 1,
-  schemaName = 'atlasquiz_json',
+  schemaName = 'mapsingh_json',
 ) {
   return generateJsonWithRetry({
     prompt,

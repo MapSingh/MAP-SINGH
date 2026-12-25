@@ -53,6 +53,7 @@ import {
   type UpgradeReason,
 } from './utils/billing';
 import { resolvePreferredRegionForTopic } from './utils/coachPlanner';
+import { removeMigratedStorageItem } from './utils/browserStorage';
 import type { AtlasSearchResult, NegativeMarkingScheme } from './utils/examTools';
 import { EXAM_TRACKS, EXAM_TRACK_BY_ID, getExamTrackLabel, type ExamTrackId } from './data/exams';
 import { loadRegionMapData } from './data/mapLoader';
@@ -753,8 +754,8 @@ function QuizApp() {
         }
       }
       try {
-        localStorage.removeItem('atlasquiz_guest_profile_v1');
-        localStorage.removeItem('atlasquiz_guest_attempts_v1');
+        removeMigratedStorageItem('guest_profile_v1');
+        removeMigratedStorageItem('guest_attempts_v1');
       } catch {
         // Ignore storage errors
       }

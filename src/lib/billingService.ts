@@ -2,6 +2,11 @@ import type { User } from 'firebase/auth';
 import { deleteDoc, doc, getDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import {
+  readMigratedStorageItem,
+  removeMigratedStorageItem,
+  writeMigratedStorageItem,
+} from '../utils/browserStorage';
+import {
   DEFAULT_BILLING_PUBLIC_CONFIG,
   type AiUsageStatus,
   type BillingStatusResponse,
@@ -19,7 +24,7 @@ export const DEFAULT_BILLING_STATUS: BillingStatusResponse = {
   dateKey: '',
 };
 
-const ENTITLEMENT_STORAGE_PREFIX = 'atlasquiz_entitlement_v1_';
+const ENTITLEMENT_STORAGE_SUFFIX_PREFIX = 'entitlement_v1_';
 
 export interface CloudBillingRecord {
   uid: string;
@@ -34,7 +39,7 @@ export interface CloudBillingRecord {
 export function getStoredEntitlementToken(uid: string | null | undefined): string | null {
   if (!uid) return null;
   try {
-    return localStorage.getItem(`${ENTITLEMENT_STORAGE_PREFIX}${uid}`);
+    return readMigratedStorageItem(`${ENTITLEMENT_STORAGE_SUFFIX_PREFIX}${uid}`);
   } catch {
     return null;
   }
@@ -42,7 +47,7 @@ export function getStoredEntitlementToken(uid: string | null | undefined): strin
 
 export function saveStoredEntitlementToken(uid: string, token: string): void {
   try {
-    localStorage.setItem(`${ENTITLEMENT_STORAGE_PREFIX}${uid}`, token);
+    writeMigratedStorageItem(`${ENTITLEMENT_STORAGE_SUFFIX_PREFIX}${uid}`, token);
   } catch {
     // Ignore storage quota errors
   }
@@ -51,7 +56,7 @@ export function saveStoredEntitlementToken(uid: string, token: string): void {
 export function clearStoredEntitlementToken(uid: string | null | undefined): void {
   if (!uid) return;
   try {
-    localStorage.removeItem(`${ENTITLEMENT_STORAGE_PREFIX}${uid}`);
+    removeMigratedStorageItem(`${ENTITLEMENT_STORAGE_SUFFIX_PREFIX}${uid}`);
   } catch {
     // Ignore storage quota errors
   }

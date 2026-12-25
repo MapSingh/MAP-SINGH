@@ -50,8 +50,8 @@ npm start
 Docker:
 
 ```bash
-docker build -t atlasquiz .
-docker run --env-file .env -e BILLING_STORE_PATH=/data -v atlasquiz-data:/data -p 3000:3000 atlasquiz
+docker build -t mapsingh .
+docker run --env-file .env -e BILLING_STORE_PATH=/data -v mapsingh-data:/data -p 3000:3000 mapsingh
 ```
 
 ## Phone app
