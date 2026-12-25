@@ -1,5 +1,6 @@
 import type { ExamTag } from './exams';
 import type { ClassLevel, RegionId, Subject } from './regions';
+import type { TranslatedQuestionFields } from '../utils/questionTranslation';
 import { NCERT_PYQ_MAP_QUESTIONS, NCERT_PYQ_MCQ_QUESTIONS } from './pyqQuestions';
 import { RIVERS_LAKES_DAMS_MAP, RIVERS_LAKES_DAMS_MCQ } from './banks/riversLakesDams';
 import { RIVERS_EXTENDED_MAP, RIVERS_EXTENDED_MCQ } from './banks/riversExtended';
@@ -35,6 +36,7 @@ export interface MapQuestion {
   sourceKind?: 'ncert' | 'pyq' | 'practice';
   sourceLabel?: string;
   examTags?: ExamTag[];
+  hindi?: TranslatedQuestionFields;
 }
 
 export interface McqOption {
@@ -57,6 +59,7 @@ export interface McqQuestion {
   sourceKind?: 'ncert' | 'pyq' | 'practice';
   sourceLabel?: string;
   examTags?: ExamTag[];
+  hindi?: TranslatedQuestionFields;
 }
 
 export type QuizQuestion = MapQuestion | McqQuestion;

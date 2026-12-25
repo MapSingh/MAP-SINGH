@@ -35,6 +35,14 @@ import {
 import { getAdminFirestore, writeCloudBillingSubscription } from './src/utils/firebaseAdmin';
 import { buildQuestionCacheKey } from './src/utils/questionTranslation';
 import { generateJsonWithRetry, getAiProvider, isAiConfigured } from './src/utils/aiClient';
+import { GeneratedQuestionStore } from './src/utils/generatedQuestionStore';
+import type { MapQuestion, McqQuestion } from './src/data/questions';
+import { isUsableHindi, questionIsBankReady } from './src/utils/hindiQuality';
+import {
+  collectBankCandidates,
+  mergeBankQuestions,
+} from './src/utils/questionBank';
+import { ALL_QUESTIONS } from './src/data/questions';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,7 +50,9 @@ const __dirname = path.dirname(__filename);
 const rawPort = Number.parseInt(process.env.PORT ?? '', 10);
 const PORT = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 3000;
 const isProd =
-  process.env.NODE_ENV === 'production' || path.basename(__filename) === 'server.js';
+  process.env.NODE_ENV === 'production' ||
+  process.env.VERCEL === '1' ||
+  path.basename(__filename) === 'server.js';
 
 const REGION_CATALOG_TEXT = REGIONS.map((r) => `${r.id} (${r.name})`).join(', ');
 const EXAM_CATALOG_TEXT = EXAM_TRACKS.map((t) => `${t.id}: ${t.label}`).join('; ');
@@ -101,11 +111,15 @@ const MAP_QUESTION_ITEM_SCHEMA = {
       type: 'string',
       description: '1-2 concise NCERT/exam factual sentences explaining why this location is right.',
     },
+    promptHi: { type: 'string', description: 'The same prompt in clear Devanagari Hindi.' },
+    hintHi: { type: 'string', description: 'The same hint in clear Devanagari Hindi.' },
+    explanationHi: { type: 'string', description: 'The same explanation in clear Devanagari Hindi.' },
+    targetNameHi: { type: 'string', description: 'Hindi display name for the target place.' },
     topic: { type: 'string' },
     subject: { type: 'string', enum: [...SUBJECTS] },
     classLevel: { type: 'integer' },
   },
-  required: ['prompt', 'hint', 'targetUnitId', 'targetName', 'explanation'],
+  required: ['prompt', 'hint', 'targetUnitId', 'targetName', 'explanation', 'promptHi', 'hintHi', 'explanationHi'],
 };
 
 const MCQ_QUESTION_ITEM_SCHEMA = {
@@ -132,11 +146,19 @@ const MCQ_QUESTION_ITEM_SCHEMA = {
       type: 'string',
       description: '1-2 concise factual sentences grounded in NCERT/standard exam texts.',
     },
+    promptHi: { type: 'string', description: 'The same prompt in clear Devanagari Hindi.' },
+    hintHi: { type: 'string', description: 'The same hint in clear Devanagari Hindi.' },
+    explanationHi: { type: 'string', description: 'The same explanation in clear Devanagari Hindi.' },
+    optionsHi: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Hindi text for the 4 options, in the same order as options.',
+    },
     topic: { type: 'string' },
     subject: { type: 'string', enum: [...SUBJECTS] },
     classLevel: { type: 'integer' },
   },
-  required: ['prompt', 'hint', 'options', 'correctIndex', 'explanation'],
+  required: ['prompt', 'hint', 'options', 'correctIndex', 'explanation', 'promptHi', 'hintHi', 'explanationHi', 'optionsHi'],
 };
 
 const COACH_RESPONSE_SCHEMA = {
@@ -257,8 +279,8 @@ function buildSystemInstruction(
   const regionName = REGION_BY_ID[candidateRegionId]?.name ?? 'India';
   const languageDirective =
     language === 'hi'
-      ? 'LANGUAGE REQUIREMENT (CRITICAL): The student selected Hindi. Write `reply`, `conceptCard` (title, bullets, examTip), `followUps`, `sessionPlan.title`, and ALL question `prompt`, `hint`, `options`, and `explanation` fields in clear, natural Hindi (Devanagari script). Keep proper exam acronyms (NCERT, UPSC, SSC, NDA, MCQ) natural. CRITICAL: Keep `targetUnitId` (and `regionId`, `subject`, `examTrack`, `markingScheme`) strictly in exact English/ID form copied verbatim from the SVG list so map click grading continues to work accurately.'
-      : 'LANGUAGE: Respond in clear, concise English.';
+      ? 'LANGUAGE REQUIREMENT (CRITICAL): The student selected Hindi. Write `reply`, `conceptCard` (title, bullets, examTip), `followUps`, and `sessionPlan.title` in clear, natural Hindi. Keep proper exam acronyms (NCERT, UPSC, SSC, NDA, MCQ) natural. CRITICAL: Keep `targetUnitId` (and `regionId`, `subject`, `examTrack`, `markingScheme`) strictly in exact English/ID form copied verbatim from the SVG list so map click grading continues to work accurately.'
+      : 'LANGUAGE: Write `reply`, `conceptCard`, `followUps`, and `sessionPlan.title` in clear, concise English.';
   const parts = [
     languageDirective,
     'You are the AtlasQuiz AI Coach — a specialized Indian Geography, History, Civics, and World Atlas tutor for CBSE Classes 7-12, UPSC Prelims, SSC/State PSC, and NDA/CDS students.',
@@ -277,6 +299,7 @@ function buildSystemInstruction(
     '6. If the topic is purely conceptual/non-map (e.g., Articles of the Constitution, Monsoon mechanism, Five-Year Plans), set `mode: "mcq"`, write strong `customMcqQuestions`, and leave `customMapQuestions` empty (or only map items that genuinely match a polygon).',
     '7. Keep `reply` warm, direct, and concise. Include a `conceptCard` with 3-5 high-yield bullet points and one sharp `examTip` whenever teaching or reviewing mistakes.',
     '8. Never ask the student for an API key. Never talk about JSON or internal tools.',
+    '9. Every generated question must be written twice: English in `prompt`, `hint`, `explanation`, and `options`, and the same question in Devanagari Hindi in `promptHi`, `hintHi`, `explanationHi`, and `optionsHi`. The two versions must ask the same thing. Do not reuse a previous question set when the student asks a different topic.',
     `Valid regionIds: ${REGION_CATALOG_TEXT}`,
     `Valid subjects: all, ${SUBJECTS.join(', ')}`,
     `Valid examTracks: all, ${EXAM_CATALOG_TEXT}`,
@@ -350,18 +373,15 @@ async function generateBespokeQuestionsForRegion(params: {
   const targetCount = Math.max(4, Math.min(10, Math.round(params.count || 8)));
   const wantMap = params.mode === 'map' || params.mode === 'both';
   const wantMcq = params.mode === 'mcq' || params.mode === 'both';
-  const isHindi = params.language === 'hi';
-
   const sysLines = [
-    isHindi
-      ? 'LANGUAGE REQUIREMENT (CRITICAL): Write every question `prompt`, `hint`, `options`, and `explanation` in clear, natural Hindi (Devanagari script). CRITICAL: Keep `targetUnitId` copied strictly verbatim from the SVG unit list below so clickable map grading remains exact.'
-      : 'LANGUAGE: Write all question prompts, hints, options, and explanations in clear English.',
+    'LANGUAGE: Write `prompt`, `hint`, `explanation`, and `options` in clear English. Write the same question in Devanagari Hindi in `promptHi`, `hintHi`, `explanationHi`, and `optionsHi`. CRITICAL: Keep `targetUnitId` copied strictly verbatim from the SVG unit list below so clickable map grading remains exact.',
     'You generate accurate, exam-grade interactive Geography/History/Polity quiz questions strictly matching the requested topic for NCERT Classes 7-12, UPSC Prelims, SSC, and NDA/CDS.',
     `Target region: "${params.regionId}" (${regionName}).`,
     `Exact topic requested: "${params.focus}".`,
     'Strict Rules:',
     `- Generate ${wantMap ? `${targetCount} mapQuestions` : '0 mapQuestions (empty array)'} and ${wantMcq ? `${targetCount} mcqQuestions` : '0 mcqQuestions (empty array)'}.`,
     '- Every single question must stay strictly on the exact requested topic (no generic filler).',
+    '- Do not repeat questions from a different topic. Each prompt in this set must be unique.',
     '- For mapQuestions: copy targetUnitId verbatim from the clickable SVG units list below. Never mention the answer unit name in prompt or hint.',
     '- For mcqQuestions: provide exactly 4 distinct options and the exact 0-based correctIndex (0..3).',
     '- Keep all facts accurate according to NCERT textbooks and standard atlases.',
@@ -421,6 +441,271 @@ async function generateBespokeQuestionsForRegion(params: {
   return { mapQuestions, mcqQuestions };
 }
 
+function questionNeedsHindi(q: MapQuestion | McqQuestion): boolean {
+  return !questionIsBankReady(q);
+}
+
+async function fillMissingHindi(
+  mapQuestions: MapQuestion[],
+  mcqQuestions: McqQuestion[],
+): Promise<{ mapQuestions: MapQuestion[]; mcqQuestions: McqQuestion[] }> {
+  const missing = [...mapQuestions, ...mcqQuestions].filter(questionNeedsHindi);
+  if (missing.length === 0 || !isAiConfigured()) {
+    return { mapQuestions, mcqQuestions };
+  }
+
+  const items = missing.map((q) => ({
+    key: q.id,
+    id: q.id,
+    prompt: q.prompt,
+    hint: q.hint,
+    explanation: q.explanation,
+    topic: q.topic,
+    ...(q.mode === 'map' ? { targetName: q.targetName } : { options: q.options }),
+  }));
+
+  try {
+    const interaction = await createJsonInteractionWithRetry(
+      JSON.stringify({ items }),
+      [
+        'Translate every quiz question into crisp, natural, exam-accurate Hindi.',
+        'Copy each item key and every option id exactly.',
+        'Translate prompt, hint, explanation, topic, targetName, and option text into Devanagari Hindi.',
+        'Keep NCERT, UPSC, SSC, NDA, and place-name accuracy.',
+      ].join('\n'),
+      {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                key: { type: 'string' },
+                prompt: { type: 'string' },
+                hint: { type: 'string' },
+                explanation: { type: 'string' },
+                topic: { type: 'string' },
+                targetName: { type: 'string' },
+                options: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: { id: { type: 'string' }, text: { type: 'string' } },
+                    required: ['id', 'text'],
+                  },
+                },
+              },
+              required: ['key', 'prompt', 'hint', 'explanation'],
+            },
+          },
+        },
+        required: ['items'],
+      },
+      1,
+      'store_question_hindi',
+    );
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) return { mapQuestions, mcqQuestions };
+    const parsed = JSON.parse(rawText) as { items?: Array<Record<string, unknown>> };
+    const byKey = new Map<string, Record<string, unknown>>();
+    for (const item of parsed.items ?? []) {
+      if (item && typeof item.key === 'string') byKey.set(item.key, item);
+    }
+    const apply = <T extends MapQuestion | McqQuestion>(q: T): T => {
+      const hi = byKey.get(q.id);
+      if (!hi || typeof hi.prompt !== 'string' || !isUsableHindi(hi.prompt, q.prompt)) return q;
+      if (typeof hi.hint !== 'string' || !isUsableHindi(hi.hint, q.hint)) return q;
+      if (typeof hi.explanation !== 'string' || !isUsableHindi(hi.explanation, q.explanation)) return q;
+      return {
+        ...q,
+        hindi: {
+          prompt: hi.prompt.trim(),
+          hint: hi.hint.trim(),
+          explanation: hi.explanation.trim(),
+          ...(typeof hi.topic === 'string' ? { topic: hi.topic.trim() } : {}),
+          ...(typeof hi.targetName === 'string' && isUsableHindi(hi.targetName, q.mode === 'map' ? q.targetName : undefined)
+            ? { targetName: hi.targetName.trim() }
+            : {}),
+          ...(Array.isArray(hi.options)
+            ? {
+                options: hi.options
+                  .filter((opt): opt is { id: string; text: string } =>
+                    Boolean(opt) && typeof opt.id === 'string' && typeof opt.text === 'string' && isUsableHindi(opt.text),
+                  )
+                  .map((opt) => ({ id: opt.id, text: opt.text.trim() })),
+              }
+            : {}),
+        },
+      };
+    };
+    return {
+      mapQuestions: mapQuestions.map(apply),
+      mcqQuestions: mcqQuestions.map(apply),
+    };
+  } catch (err) {
+    console.error('[questions] Hindi fill failed:', err instanceof Error ? err.message : err);
+    return { mapQuestions, mcqQuestions };
+  }
+}
+
+async function resolveStoredOrFreshQuestions(params: {
+  regionId: string;
+  mode: 'map' | 'mcq' | 'both';
+  studentPrompt: string;
+  customFocus: string;
+  examTrack: string;
+  count: number;
+  classLevel: ClassLevel;
+  excludePrompts?: string[];
+  seedMap?: MapQuestion[];
+  seedMcq?: McqQuestion[];
+}): Promise<{ mapQuestions: MapQuestion[]; mcqQuestions: McqQuestion[]; reused: boolean }> {
+  const banked = await selectBankQuestionsWithAi(params);
+  const wantMap = params.mode === 'map' || params.mode === 'both';
+  const wantMcq = params.mode === 'mcq' || params.mode === 'both';
+  const mapReady = !wantMap || banked.mapQuestions.length >= params.count;
+  const mcqReady = !wantMcq || banked.mcqQuestions.length >= params.count;
+  if (mapReady && mcqReady && (banked.mapQuestions.length > 0 || banked.mcqQuestions.length > 0)) {
+    return { ...banked, reused: true };
+  }
+
+  const focus = params.studentPrompt || params.customFocus;
+  const bankMap = banked.mapQuestions;
+  const bankMcq = banked.mcqQuestions;
+  const missingMap = wantMap ? Math.max(0, params.count - bankMap.length) : 0;
+  const missingMcq = wantMcq ? Math.max(0, params.count - bankMcq.length) : 0;
+  let generatedMap: MapQuestion[] = [];
+  let generatedMcq: McqQuestion[] = [];
+  if ((missingMap > 0 || missingMcq > 0) && isAiConfigured()) {
+    const generated = await generateBespokeQuestionsForRegion({
+      regionId: params.regionId,
+      focus,
+      mode: missingMap > 0 && missingMcq > 0 ? 'both' : missingMap > 0 ? 'map' : 'mcq',
+      count: Math.max(missingMap, missingMcq, 4),
+      classLevel: params.classLevel,
+      examTrack: params.examTrack,
+      excludePrompts: [
+        ...(params.excludePrompts ?? []),
+        ...bankMap.map((q) => q.prompt),
+        ...bankMcq.map((q) => q.prompt),
+      ],
+    });
+    const filled = await fillMissingHindi(generated.mapQuestions, generated.mcqQuestions);
+    generatedMap = filled.mapQuestions.filter(questionIsBankReady).slice(0, missingMap);
+    generatedMcq = filled.mcqQuestions.filter(questionIsBankReady).slice(0, missingMcq);
+  }
+
+  const mapQuestions = mergeBankQuestions(bankMap, generatedMap, params.count);
+  const mcqQuestions = mergeBankQuestions(bankMcq, generatedMcq, params.count);
+
+  if (generatedMap.length > 0 || generatedMcq.length > 0) {
+    await generatedQuestionStore.saveBankQuestions({
+      regionId: params.regionId,
+      focus,
+      examTrack: params.examTrack,
+      questions: [...generatedMap, ...generatedMcq],
+    });
+  }
+
+  return {
+    mapQuestions,
+    mcqQuestions,
+    reused: generatedMap.length === 0 && generatedMcq.length === 0 && (bankMap.length > 0 || bankMcq.length > 0),
+  };
+}
+
+async function selectBankQuestionsWithAi(params: {
+  regionId: string;
+  mode: 'map' | 'mcq' | 'both';
+  studentPrompt: string;
+  customFocus: string;
+  examTrack: string;
+  count: number;
+  excludePrompts?: string[];
+}): Promise<{ mapQuestions: MapQuestion[]; mcqQuestions: McqQuestion[] }> {
+  const focus = params.studentPrompt || params.customFocus;
+  const wantMap = params.mode === 'map' || params.mode === 'both';
+  const wantMcq = params.mode === 'mcq' || params.mode === 'both';
+  const bankRecords = await generatedQuestionStore.listBankQuestions(params.regionId);
+  const candidates = [
+    ...(wantMap
+      ? collectBankCandidates({
+          curated: ALL_QUESTIONS,
+          generated: bankRecords,
+          regionId: params.regionId,
+          mode: 'map',
+          focus,
+          excludePrompts: params.excludePrompts,
+        })
+      : []),
+    ...(wantMcq
+      ? collectBankCandidates({
+          curated: ALL_QUESTIONS,
+          generated: bankRecords,
+          regionId: params.regionId,
+          mode: 'mcq',
+          focus,
+          excludePrompts: params.excludePrompts,
+        })
+      : []),
+  ];
+  if (candidates.length === 0 || !isAiConfigured()) {
+    return { mapQuestions: [], mcqQuestions: [] };
+  }
+
+  const catalog = candidates.map((question) => ({
+    id: question.id,
+    mode: question.mode,
+    topic: question.topic,
+    classLevel: question.classLevel,
+    prompt: question.prompt,
+    promptHi: question.hindi?.prompt ?? '',
+  }));
+
+  try {
+    const interaction = await createJsonInteractionWithRetry(
+      JSON.stringify({
+        studentRequest: focus,
+        examTrack: params.examTrack,
+        needed: params.count,
+        candidates: catalog,
+      }),
+      [
+        'Understand the student request, including Hindi or English wording.',
+        'Select only candidate questions that ask for the same thing the student wants.',
+        'Reject a candidate if it is only loosely related, such as a lake question for a rivers request or a dam question for a west-flowing rivers request.',
+        'Keep class, place, and subject limits from the student request.',
+        'Return matchedIds copied exactly from the candidate ids. Return at most the needed count for each mode.',
+      ].join('\n'),
+      {
+        type: 'object',
+        properties: {
+          understoodTopic: { type: 'string' },
+          matchedIds: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['understoodTopic', 'matchedIds'],
+      },
+      1,
+      'bank_question_match',
+    );
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) return { mapQuestions: [], mcqQuestions: [] };
+    const parsed = JSON.parse(rawText) as { matchedIds?: unknown };
+    const matchedIds = new Set(
+      Array.isArray(parsed.matchedIds) ? parsed.matchedIds.filter((id): id is string => typeof id === 'string') : [],
+    );
+    const selected = candidates.filter((question) => matchedIds.has(question.id));
+    return {
+      mapQuestions: selected.filter((q): q is MapQuestion => q.mode === 'map').slice(0, params.count),
+      mcqQuestions: selected.filter((q): q is McqQuestion => q.mode === 'mcq').slice(0, params.count),
+    };
+  } catch (err) {
+    console.error('[questions] AI bank search failed:', err instanceof Error ? err.message : err);
+    return { mapQuestions: [], mcqQuestions: [] };
+  }
+}
+
 function sendAiError(res: Response, err: unknown, label: string) {
   const msg = err instanceof Error ? err.message : 'Unable to reach AI Coach.';
   console.error(`[${label}] AI error:`, msg);
@@ -449,6 +734,7 @@ function sendAiError(res: Response, err: unknown, label: string) {
 }
 
 const billingStore = new BillingStore();
+const generatedQuestionStore = new GeneratedQuestionStore();
 
 function readFirebasePublicApiKey(): string | null {
   try {
@@ -466,7 +752,7 @@ function readFirebasePublicApiKey(): string | null {
 const FIREBASE_PUBLIC_API_KEY = readFirebasePublicApiKey();
 
 function getClientIp(req: Request): string {
-  if (process.env.TRUST_PROXY === '1') {
+  if (process.env.TRUST_PROXY === '1' || process.env.VERCEL === '1') {
     const fwd = req.headers['x-forwarded-for'];
     if (typeof fwd === 'string' && fwd.trim()) {
       return fwd.split(',')[0].trim().slice(0, 64);
@@ -508,7 +794,7 @@ async function resolveCallerBilling(
       isPremium = true;
       planSource = 'admin';
     } else {
-      const activeSub = billingStore.getActiveSubscription(user.uid);
+      const activeSub = await billingStore.getActiveSubscription(user.uid);
       if (activeSub) {
         isPremium = true;
         planExpiresAt = activeSub.expiresAt;
@@ -566,17 +852,22 @@ async function fetchCapturedRazorpayPayment(
 
 async function startServer() {
   getServerBillingConfig();
+  await billingStore.hydrate();
   if (isProd) {
-    billingStore.assertWritable();
+    try {
+      await billingStore.assertWritable();
+    } catch (err) {
+      console.warn('[billing] Persistent billing store is not writable:', err instanceof Error ? err.message : err);
+    }
     if (!getAdminFirestore()) {
-      throw new Error('FIREBASE_SERVICE_ACCOUNT is required in production so billing documents can be written server-side.');
+      console.warn('[billing] FIREBASE_SERVICE_ACCOUNT is missing; Pro documents cannot be written until it is set.');
     }
     if (!isAiConfigured()) {
-      throw new Error('OPENROUTER_API_KEY is required in production for AI Coach and Hindi translation.');
+      console.warn('[ai] OPENROUTER_API_KEY is missing; AI Coach stays unavailable until it is set.');
     }
   }
   const app = express();
-  if (process.env.TRUST_PROXY === '1') {
+  if (process.env.TRUST_PROXY === '1' || process.env.VERCEL === '1') {
     app.set('trust proxy', 1);
   }
   app.use(compression());
@@ -621,14 +912,14 @@ async function startServer() {
       });
       return;
     }
-    const today = billingStore.getAiUsageToday(caller.subjectKey);
+    const today = await billingStore.getAiUsageToday(caller.subjectKey);
     const entitlementToken =
       caller.isPremium && caller.planExpiresAt
         ? signEntitlementToken(
             {
               uid: caller.user.uid,
               expiresAt: caller.planExpiresAt,
-              orderId: billingStore.getActiveSubscription(caller.user.uid)?.orderId ?? 'admin',
+              orderId: (await billingStore.getActiveSubscription(caller.user.uid))?.orderId ?? 'admin',
               iat: Date.now(),
             },
             cfg.entitlementSecret,
@@ -707,7 +998,7 @@ async function startServer() {
         return;
       }
 
-      billingStore.saveOrder({
+      await billingStore.saveOrder({
         orderId: rpData.id,
         uid: caller.user.uid,
         email: caller.user.email,
@@ -771,7 +1062,7 @@ async function startServer() {
     }
 
     let orderPriceInr = cfg.priceInr;
-    const existingOrder = billingStore.getOrder(orderId);
+    const existingOrder = await billingStore.getOrder(orderId);
     if (existingOrder) {
       if (existingOrder.uid !== caller.user.uid) {
         res.status(403).json({ error: 'Payment order does not match your account.' });
@@ -833,13 +1124,13 @@ async function startServer() {
       return;
     }
 
-    const already = billingStore.getProcessedPayment(paymentId);
+    const already = await billingStore.getProcessedPayment(paymentId);
     if (already && already.uid !== caller.user.uid) {
       res.status(403).json({ error: 'Payment order does not match your account.' });
       return;
     }
 
-    const sub = billingStore.markOrderPaidAndActivateSubscription({
+    const sub = await billingStore.markOrderPaidAndActivateSubscription({
       orderId,
       paymentId,
       uid: caller.user.uid,
@@ -881,7 +1172,7 @@ async function startServer() {
       }
     }
 
-    const today = billingStore.getAiUsageToday(`uid:${sub.uid}`);
+    const today = await billingStore.getAiUsageToday(`uid:${sub.uid}`);
     res.json({
       verified: true,
       isPremium: true,
@@ -936,9 +1227,9 @@ async function startServer() {
             return;
           }
         }
-        const order = billingStore.getOrder(orderId);
+        const order = await billingStore.getOrder(orderId);
         if (order) {
-          const sub = billingStore.markOrderPaidAndActivateSubscription({
+          const sub = await billingStore.markOrderPaidAndActivateSubscription({
             orderId,
             paymentId,
             uid: order.uid,
@@ -990,7 +1281,7 @@ async function startServer() {
                   typeof rpOrder.amount === 'number' && rpOrder.amount >= 100
                     ? Math.round(rpOrder.amount / 100)
                     : cfg.priceInr;
-                const sub = billingStore.markOrderPaidAndActivateSubscription({
+                const sub = await billingStore.markOrderPaidAndActivateSubscription({
                   orderId,
                   paymentId,
                   uid,
@@ -1068,7 +1359,7 @@ async function startServer() {
       return;
     }
 
-    const quota = billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
+    const quota = await billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
     if (!quota.allowed) {
       res.status(429).json({
         error: caller.isPremium
@@ -1121,7 +1412,7 @@ async function startServer() {
       );
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
-        billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
+        await billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
         res.status(502).json({ error: 'The AI Coach returned an empty response. Please try again.' });
         return;
       }
@@ -1170,8 +1461,9 @@ async function startServer() {
           ? (Number(sessionPlan.examTrack.replace('class-', '')) as ClassLevel)
           : 10;
         const stamp = `${planRegionId}-${Date.now()}`;
+        const studentPrompt = latestUserMessage.slice(0, 240);
 
-        let customMapQuestions = sanitizeCoachMapQuestions(
+        const seedMap = sanitizeCoachMapQuestions(
           parsed.customMapQuestions,
           planRegionId,
           planUnits,
@@ -1182,7 +1474,7 @@ async function startServer() {
             idPrefix: `ai-map-${stamp}`,
           },
         );
-        let customMcqQuestions = sanitizeCoachMcqQuestions(
+        const seedMcq = sanitizeCoachMcqQuestions(
           parsed.customMcqQuestions,
           planRegionId,
           {
@@ -1193,39 +1485,25 @@ async function startServer() {
           },
         );
 
-        // Safety net: if Gemini switched region mid-turn or didn't supply enough valid questions
-        // for the active mode, run one focused generation pass against the exact target SVG units.
-        const needMap = sessionPlan.mode === 'map' && customMapQuestions.length < 3;
-        const needMcq = sessionPlan.mode === 'mcq' && customMcqQuestions.length < 3;
-        if (needMap || needMcq) {
-          try {
-            const regen = await generateBespokeQuestionsForRegion({
-              regionId: planRegionId,
-              focus: focusLabel,
-              mode: needMap && needMcq ? 'both' : needMap ? 'map' : 'mcq',
-              count: Math.min(10, Math.max(5, sessionPlan.desiredCount)),
-              subject: sessionPlan.subject === 'all' ? 'Geography' : sessionPlan.subject,
-              classLevel,
-              examTrack: sessionPlan.examTrack,
-              language,
-            });
-            if (regen.mapQuestions.length > customMapQuestions.length) {
-              customMapQuestions = regen.mapQuestions;
-            }
-            if (regen.mcqQuestions.length > customMcqQuestions.length) {
-              customMcqQuestions = regen.mcqQuestions;
-            }
-          } catch (regenErr) {
-            console.error('[/api/coach] Bespoke regeneration fallback failed:', regenErr);
-          }
-        }
+        const resolved = await resolveStoredOrFreshQuestions({
+          regionId: planRegionId,
+          mode: 'both',
+          studentPrompt,
+          customFocus: focusLabel,
+          examTrack: sessionPlan.examTrack,
+          count: Math.min(10, Math.max(5, sessionPlan.desiredCount)),
+          classLevel,
+          seedMap,
+          seedMcq,
+        });
 
-        if (customMapQuestions.length > 0) {
-          sessionPlan.customMapQuestions = customMapQuestions;
+        if (resolved.mapQuestions.length > 0) {
+          sessionPlan.customMapQuestions = resolved.mapQuestions;
         }
-        if (customMcqQuestions.length > 0) {
-          sessionPlan.customMcqQuestions = customMcqQuestions;
+        if (resolved.mcqQuestions.length > 0) {
+          sessionPlan.customMcqQuestions = resolved.mcqQuestions;
         }
+        sessionPlan.studentPrompt = studentPrompt;
         if (!sessionPlan.customFocus && focusLabel) {
           sessionPlan.customFocus = focusLabel;
         }
@@ -1239,7 +1517,7 @@ async function startServer() {
         usage: usageMeta,
       });
     } catch (err) {
-      billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
+      await billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
       sendAiError(res, err, '/api/coach');
     }
   });
@@ -1264,12 +1542,6 @@ async function startServer() {
       });
       return;
     }
-    if (!isAiConfigured()) {
-      res.status(503).json({
-        error: 'The AI Coach service is not configured yet. Add OPENROUTER_API_KEY on the server.',
-      });
-      return;
-    }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const regionId = normalizeCoachRegionId(body.regionId);
     const focus =
@@ -1281,7 +1553,26 @@ async function startServer() {
       return;
     }
 
-    const quota = billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
+    const previewPrompt =
+      typeof body.studentPrompt === 'string' && body.studentPrompt.trim().length >= 2
+        ? body.studentPrompt.trim().slice(0, 240)
+        : focus;
+    const previewExclude = Array.isArray(body.excludePrompts)
+      ? body.excludePrompts.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    const previewCountRaw = Number(body.count);
+    const previewCount = Number.isFinite(previewCountRaw) ? Math.max(4, Math.min(10, Math.round(previewCountRaw))) : 8;
+    const previewTrack = typeof body.examTrack === 'string' ? body.examTrack.trim() : 'all';
+    const previewMode: 'map' | 'mcq' | 'both' =
+      body.mode === 'map' || body.mode === 'mcq' ? body.mode : 'both';
+    if (!isAiConfigured()) {
+      res.status(503).json({
+        error: 'The AI Coach service is not configured yet. Add OPENROUTER_API_KEY on the server.',
+      });
+      return;
+    }
+
+    const quota = await billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
     if (!quota.allowed) {
       res.status(429).json({
         error: caller.isPremium
@@ -1306,7 +1597,6 @@ async function startServer() {
     const classLevel: ClassLevel = examTrack.startsWith('class-')
       ? (Number(examTrack.replace('class-', '')) as ClassLevel)
       : 10;
-    const language: 'en' | 'hi' = body.language === 'hi' ? 'hi' : 'en';
     const excludePrompts = Array.isArray(body.excludePrompts)
       ? body.excludePrompts
           .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
@@ -1314,21 +1604,26 @@ async function startServer() {
       : [];
 
     try {
-      const result = await generateBespokeQuestionsForRegion({
+      const studentPrompt =
+        typeof body.studentPrompt === 'string' && body.studentPrompt.trim().length >= 2
+          ? body.studentPrompt.trim().slice(0, 240)
+          : focus;
+      const result = await resolveStoredOrFreshQuestions({
         regionId,
-        focus,
         mode,
-        count,
+        studentPrompt,
+        customFocus: focus,
         examTrack,
+        count,
         classLevel,
         excludePrompts,
-        language,
       });
       res.json({
         focus,
         regionId,
         mapQuestions: result.mapQuestions,
         mcqQuestions: result.mcqQuestions,
+        reused: result.reused,
         usage: {
           dateKey: quota.dateKey,
           aiUsedToday: quota.usedToday,
@@ -1338,7 +1633,7 @@ async function startServer() {
         },
       });
     } catch (err) {
-      billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
+      await billingStore.refundAiQuota(caller.subjectKey, quota.dateKey);
       sendAiError(res, err, '/api/coach/generate-questions');
     }
   });
@@ -1514,7 +1809,7 @@ async function startServer() {
     }
 
     const translateLimit = caller.isPremium ? 80 : 30;
-    const translateQuota = billingStore.consumeAiQuota(`tr:${caller.user.uid}`, translateLimit);
+    const translateQuota = await billingStore.consumeAiQuota(`tr:${caller.user.uid}`, translateLimit);
     if (!translateQuota.allowed) {
       res.status(429).json({
         error: 'Daily translation limit reached. Cached Hindi questions still work. Try again after midnight IST.',
@@ -1524,7 +1819,7 @@ async function startServer() {
     }
 
     if (!isAiConfigured()) {
-      billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
+      await billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
       res.json({ translations, cached: false });
       return;
     }
@@ -1594,7 +1889,7 @@ async function startServer() {
       }
       res.json({ translations, cached: false });
     } catch (err) {
-      billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
+      await billingStore.refundAiQuota(`tr:${caller.user.uid}`, translateQuota.dateKey);
       console.error('[/api/translate-questions] Error:', err instanceof Error ? err.message : err);
       res.json({ translations, cached: false });
     }

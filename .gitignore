@@ -3,6 +3,7 @@ build/
 dist/
 server.js
 .data/
+.pglite/
 coverage/
 .DS_Store
 *.log

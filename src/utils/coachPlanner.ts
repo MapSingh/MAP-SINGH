@@ -15,6 +15,7 @@ import {
 import type { QuizAttemptRecord, StudentProfile } from '../lib/profileService';
 import { computeTopicWeakness, type NegativeMarkingScheme } from './examTools';
 import type { SourceFilter } from './quizLogic';
+import { containsDevanagari, type TranslatedQuestionFields } from './questionTranslation';
 
 export interface MapUnitLite {
   id: string;
@@ -39,6 +40,7 @@ export interface CoachSessionPlan {
   desiredCount: number;
   reason: string;
   customFocus?: string;
+  studentPrompt?: string;
   customMapQuestions?: MapQuestion[];
   customMcqQuestions?: McqQuestion[];
 }
@@ -307,12 +309,44 @@ export function sanitizeCoachMapQuestions(
       explanation,
       sourceKind: 'practice',
       sourceLabel: 'AI Coach',
+      ...(readHindiFields(obj) ? { hindi: readHindiFields(obj) } : {}),
     });
 
     if (out.length >= 12) break;
   }
 
   return out;
+}
+
+function readHindiFields(
+  obj: Record<string, unknown>,
+  optionIds?: readonly string[],
+): TranslatedQuestionFields | undefined {
+  const prompt = typeof obj.promptHi === 'string' ? obj.promptHi.trim().slice(0, 340) : '';
+  const hint = typeof obj.hintHi === 'string' ? obj.hintHi.trim().slice(0, 280) : '';
+  const explanation = typeof obj.explanationHi === 'string' ? obj.explanationHi.trim().slice(0, 480) : '';
+  if (!containsDevanagari(prompt) || !containsDevanagari(hint) || !containsDevanagari(explanation)) {
+    return undefined;
+  }
+  const hindi: TranslatedQuestionFields = { prompt, hint, explanation };
+  if (typeof obj.topicHi === 'string' && containsDevanagari(obj.topicHi)) {
+    hindi.topic = obj.topicHi.trim().slice(0, 80);
+  }
+  if (typeof obj.targetNameHi === 'string' && containsDevanagari(obj.targetNameHi)) {
+    hindi.targetName = obj.targetNameHi.trim().slice(0, 120);
+  }
+  const optionsHi = Array.isArray(obj.optionsHi) ? obj.optionsHi : [];
+  if (optionIds && optionsHi.length >= optionIds.length) {
+    const options = optionIds.map((id, idx) => {
+      const text = typeof optionsHi[idx] === 'string' ? optionsHi[idx].trim().slice(0, 180) : '';
+      return { id, text };
+    });
+    if (options.every((opt) => opt.text.length > 0 && (containsDevanagari(opt.text) || /^[\d\s°′'".,:%+\-–—/()]+$/.test(opt.text)))) {
+      hindi.options = options;
+    }
+  }
+  if (optionIds && !hindi.options) return undefined;
+  return hindi;
 }
 
 const MCQ_IDS = ['a', 'b', 'c', 'd'];
@@ -403,6 +437,7 @@ export function sanitizeCoachMcqQuestions(
       explanation,
       sourceKind: 'practice',
       sourceLabel: 'AI Coach',
+      ...(readHindiFields(obj, MCQ_IDS) ? { hindi: readHindiFields(obj, MCQ_IDS) } : {}),
     });
 
     if (out.length >= 12) break;
