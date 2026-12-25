@@ -7,7 +7,7 @@ import {
   normalizeFocusKey,
   questionPromptOverlap,
 } from './generatedQuestionFocus';
-import { questionHasCompleteHindi } from './hindiQuality';
+import { questionIsBankReady } from './hindiQuality';
 
 export interface StoredQuestionSet {
   id: string;
@@ -59,7 +59,7 @@ export class GeneratedQuestionStore {
     const matches = sets.filter((set) => {
       if (params.mode !== 'both' && set.mode !== 'both' && set.mode !== params.mode) return false;
       if (params.examTrack && set.examTrack && params.examTrack !== set.examTrack) return false;
-      if (![...set.mapQuestions, ...set.mcqQuestions].every(questionHasCompleteHindi)) return false;
+      if (![...set.mapQuestions, ...set.mcqQuestions].every(questionIsBankReady)) return false;
       return focusesAreSameRequest(params.studentPrompt, set.studentPrompt);
     });
     matches.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -86,8 +86,8 @@ export class GeneratedQuestionStore {
 
   async save(set: StoredQuestionSet): Promise<void> {
     const questions = [...set.mapQuestions, ...set.mcqQuestions];
-    if (questions.length === 0 || !questions.every(questionHasCompleteHindi)) {
-      throw new Error('Refusing to store AI questions without complete Hindi.');
+    if (questions.length === 0 || !questions.every(questionIsBankReady)) {
+      throw new Error('Refusing to store AI questions that are incomplete or not proper quiz questions.');
     }
     await this.ensureReady();
     if (this.useDatabase) {

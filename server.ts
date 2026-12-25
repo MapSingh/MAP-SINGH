@@ -37,7 +37,7 @@ import { buildQuestionCacheKey } from './src/utils/questionTranslation';
 import { generateJsonWithRetry, getAiProvider, isAiConfigured } from './src/utils/aiClient';
 import { GeneratedQuestionStore } from './src/utils/generatedQuestionStore';
 import type { MapQuestion, McqQuestion } from './src/data/questions';
-import { isUsableHindi, questionHasCompleteHindi } from './src/utils/hindiQuality';
+import { isUsableHindi, questionIsBankReady } from './src/utils/hindiQuality';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -437,7 +437,7 @@ async function generateBespokeQuestionsForRegion(params: {
 }
 
 function questionNeedsHindi(q: MapQuestion | McqQuestion): boolean {
-  return !questionHasCompleteHindi(q);
+  return !questionIsBankReady(q);
 }
 
 async function fillMissingHindi(
@@ -597,8 +597,8 @@ async function resolveStoredOrFreshQuestions(params: {
   }
 
   const filled = await fillMissingHindi(mapQuestions, mcqQuestions);
-  mapQuestions = filled.mapQuestions.filter(questionHasCompleteHindi);
-  mcqQuestions = filled.mcqQuestions.filter(questionHasCompleteHindi);
+  mapQuestions = filled.mapQuestions.filter(questionIsBankReady);
+  mcqQuestions = filled.mcqQuestions.filter(questionIsBankReady);
 
   const prompts = [...mapQuestions.map((q) => q.prompt), ...mcqQuestions.map((q) => q.prompt)];
   const conflict = await generatedQuestionStore.findConflictingSet({
@@ -620,8 +620,8 @@ async function resolveStoredOrFreshQuestions(params: {
       ],
     });
     const refilled = await fillMissingHindi(regenerated.mapQuestions, regenerated.mcqQuestions);
-    const completeMap = refilled.mapQuestions.filter(questionHasCompleteHindi);
-    const completeMcq = refilled.mcqQuestions.filter(questionHasCompleteHindi);
+    const completeMap = refilled.mapQuestions.filter(questionIsBankReady);
+    const completeMcq = refilled.mcqQuestions.filter(questionIsBankReady);
     if (completeMap.length + completeMcq.length > 0) {
       mapQuestions = completeMap;
       mcqQuestions = completeMcq;
@@ -1481,12 +1481,6 @@ async function startServer() {
       });
       return;
     }
-    if (!isAiConfigured()) {
-      res.status(503).json({
-        error: 'The AI Coach service is not configured yet. Add OPENROUTER_API_KEY on the server.',
-      });
-      return;
-    }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const regionId = normalizeCoachRegionId(body.regionId);
     const focus =
@@ -1523,6 +1517,13 @@ async function startServer() {
         });
         return;
       }
+    }
+
+    if (!isAiConfigured()) {
+      res.status(503).json({
+        error: 'The AI Coach service is not configured yet. Add OPENROUTER_API_KEY on the server.',
+      });
+      return;
     }
 
     const quota = await billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);

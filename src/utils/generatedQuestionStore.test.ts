@@ -60,4 +60,27 @@ test('stored AI questions are reused for the same request and kept apart for a d
     prompts: ['Click the westernmost state crossed by this line.'],
   });
   assert.equal(conflict?.id, 'qs-1');
+
+  await assert.rejects(
+    () =>
+      store.save({
+        id: 'qs-nonsense',
+        regionId: 'india',
+        mode: 'map',
+        studentPrompt: 'nonsense english set',
+        customFocus: 'nonsense',
+        examTrack: 'all',
+        mapQuestions: [
+          {
+            ...reused!.mapQuestions[0],
+            prompt: 'asdf qwerty banana click nowhere maybe???',
+            hint: 'lol whatever',
+            explanation: 'this is not a real geography question at all',
+          },
+        ],
+        mcqQuestions: [],
+        createdAt: '2026-12-25T00:00:01.000Z',
+      }),
+    /not proper quiz questions/,
+  );
 });

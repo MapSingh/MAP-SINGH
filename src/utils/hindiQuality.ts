@@ -98,8 +98,32 @@ export function hindiFieldsAreComplete(
   });
 }
 
+const NONSENSE_TOKENS = /\b(asdf|qwerty|lorem|ipsum|foo|bar|baz|blah|xxx|test123|nonsense)\b/i;
+const QUESTION_CUE = /\?|^(which|what|where|who|click|locate|identify|find|select|point)\b/i;
+
+export function questionLooksProper(q: MapQuestion | McqQuestion): boolean {
+  const prompt = q.prompt.trim();
+  const hint = q.hint.trim();
+  const explanation = q.explanation.trim();
+  if (prompt.length < 12 || hint.length < 8 || explanation.length < 12) return false;
+  if (!QUESTION_CUE.test(prompt)) return false;
+  if (NONSENSE_TOKENS.test(`${prompt} ${hint} ${explanation}`)) return false;
+  if (/(.)\1{5,}/.test(prompt)) return false;
+  if (q.mode === 'map') {
+    return q.targetUnitId.trim().length > 0 && q.targetName.trim().length > 1;
+  }
+  if (q.options.length !== 4) return false;
+  const texts = q.options.map((opt) => opt.text.trim().toLowerCase());
+  if (texts.some((text) => text.length === 0) || new Set(texts).size !== 4) return false;
+  return q.options.some((opt) => opt.id === q.correctOptionId);
+}
+
 export function questionHasCompleteHindi(q: MapQuestion | McqQuestion): boolean {
   return hindiFieldsAreComplete(q, q.hindi);
+}
+
+export function questionIsBankReady(q: MapQuestion | McqQuestion): boolean {
+  return questionLooksProper(q) && questionHasCompleteHindi(q);
 }
 
 export function sanitizeHindiFields(
