@@ -59,6 +59,7 @@ import {
 } from '../utils/quizLogic';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useLocalizedQuestions } from '../lib/questionTranslator';
+import { generatedQuestionHindi } from '../utils/generatedHindi';
 import { InteractiveSvgMap } from './InteractiveSvgMap';
 
 type StageMode = 'atlas' | 'map-practice' | 'mcq-practice';
@@ -378,7 +379,20 @@ export function AiTutorView({
         mcqQuestions = aiMcqQuestions;
         mcqSource = 'ai';
       } else if (aiMapQuestions.length >= 2) {
-        const converted = convertMapPoolToMcqs(aiMapQuestions);
+        const converted = convertMapPoolToMcqs(aiMapQuestions).map((mcq) => {
+          const source = aiMapQuestions.find((q) => mcq.id === `mcq-map-${q.id}`);
+          const generated = generatedQuestionHindi({ ...mcq, id: `gen-${mcq.id}` });
+          return {
+            ...mcq,
+            hindi: {
+              prompt: generated?.prompt ?? source?.hindi?.prompt,
+              hint: source?.hindi?.hint ?? generated?.hint,
+              explanation: source?.hindi?.explanation ?? generated?.explanation,
+              topic: source?.hindi?.topic ?? generated?.topic,
+              options: generated?.options,
+            },
+          };
+        });
         if (converted.length >= 2) {
           mcqQuestions = converted;
           mcqSource = 'derived';
