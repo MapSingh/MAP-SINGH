@@ -1,12 +1,12 @@
 {
-  "projectId": "sacred-mechanic-n6t0w",
-  "appId": "1:178566633277:web:05248303f2c5bb0c0a1754",
-  "apiKey": "AIzaSyAHwseSrCqSr5m2spD2mS6pi797IVdzCzg",
-  "authDomain": "sacred-mechanic-n6t0w.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-e824c201-886a-4aae-875e-21d812ec151c",
-  "storageBucket": "sacred-mechanic-n6t0w.firebasestorage.app",
-  "messagingSenderId": "178566633277",
-  "measurementId": "",
-  "oAuthClientId": "178566633277-jp62lesjt5l1e1cnpfcfsulhf2734gl6.apps.googleusercontent.com",
+  "projectId": "map-singh",
+  "appId": "1:403643976552:web:1d875ec43cb11c1bb624dd",
+  "apiKey": "AIzaSyDcPqaLPGXgSWVkxhJcuThKqTg2LhVUZhM",
+  "authDomain": "map-singh.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "map-singh.firebasestorage.app",
+  "messagingSenderId": "403643976552",
+  "measurementId": "G-3XNSSGX0MH",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

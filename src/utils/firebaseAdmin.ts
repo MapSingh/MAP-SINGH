@@ -32,7 +32,8 @@ function readDatabaseId(): string | undefined {
     const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
     if (!fs.existsSync(cfgPath)) return undefined;
     const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { firestoreDatabaseId?: string };
-    return parsed.firestoreDatabaseId?.trim() || undefined;
+    const databaseId = parsed.firestoreDatabaseId?.trim();
+    return databaseId && databaseId !== '(default)' ? databaseId : undefined;
   } catch {
     return undefined;
   }
