@@ -14,8 +14,11 @@ test('the same student request reuses one stored question set', () => {
     focusesAreSameRequest('iron ore mines of India', 'west flowing rivers of India'),
     false,
   );
-  assert.equal(focusesAreSameRequest('iron ore', 'iron ore mines of India'), false);
+  assert.equal(focusesAreSameRequest('iron ore', 'iron ore mines of India'), true);
   assert.equal(focusesAreSameRequest('class 12 dams of India', 'class 10 dams of India'), false);
+  assert.equal(focusesAreSameRequest('class 10 dams', 'class 10 ore mines'), false);
+  assert.equal(focusesAreSameRequest('class 10 dams', 'class 10 dams of Rajasthan'), false);
+  assert.equal(focusesAreSameRequest('class 10 dams', 'please give class 10 dam questions'), true);
   assert.equal(focusesAreSameRequest('कर्क रेखा के राज्य', 'पश्चिम वाहिनी नदियाँ'), false);
   assert.equal(focusesAreSameRequest('कर्क रेखा के राज्य', 'कर्क रेखा के राज्य'), true);
 });

@@ -47,6 +47,13 @@ test('stored AI questions are reused for the same request and kept apart for a d
   });
   assert.equal(reused?.mapQuestions[0]?.hindi?.prompt, 'इस रेखा से कटे सबसे पश्चिमी राज्य पर क्लिक करें।');
 
+  const paraphrased = await store.findReusable({
+    regionId: 'india',
+    mode: 'map',
+    studentPrompt: 'please give tropic of cancer state questions',
+  });
+  assert.equal(paraphrased?.id, 'qs-1');
+
   const other = await store.findReusable({
     regionId: 'india',
     mode: 'map',

@@ -6,6 +6,7 @@ import {
   focusesAreSameRequest,
   normalizeFocusKey,
   questionPromptOverlap,
+  studentPromptLooksProper,
 } from './generatedQuestionFocus';
 import { questionIsBankReady } from './hindiQuality';
 
@@ -59,6 +60,7 @@ export class GeneratedQuestionStore {
     const matches = sets.filter((set) => {
       if (params.mode !== 'both' && set.mode !== 'both' && set.mode !== params.mode) return false;
       if (params.examTrack && set.examTrack && params.examTrack !== set.examTrack) return false;
+      if (!studentPromptLooksProper(set.studentPrompt)) return false;
       if (![...set.mapQuestions, ...set.mcqQuestions].every(questionIsBankReady)) return false;
       return focusesAreSameRequest(params.studentPrompt, set.studentPrompt);
     });
@@ -86,7 +88,7 @@ export class GeneratedQuestionStore {
 
   async save(set: StoredQuestionSet): Promise<void> {
     const questions = [...set.mapQuestions, ...set.mcqQuestions];
-    if (questions.length === 0 || !questions.every(questionIsBankReady)) {
+    if (!studentPromptLooksProper(set.studentPrompt) || questions.length === 0 || !questions.every(questionIsBankReady)) {
       throw new Error('Refusing to store AI questions that are incomplete or not proper quiz questions.');
     }
     await this.ensureReady();
