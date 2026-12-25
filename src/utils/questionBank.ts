@@ -48,6 +48,41 @@ export function questionMatchesFocus(
   return true;
 }
 
+export function broadQuestionMatches(q: QuizQuestion, focus: string): boolean {
+  const content = focusTokens(focus).filter((token) => !/^\d+$/.test(token));
+  if (content.length === 0) return false;
+  const haystack = questionHaystack(q);
+  return content.some((token) => haystack.has(token));
+}
+
+export function collectBankCandidates(params: {
+  curated: readonly QuizQuestion[];
+  generated: readonly BankQuestionRecord[];
+  regionId: string;
+  mode: 'map' | 'mcq';
+  focus: string;
+  excludePrompts?: readonly string[];
+  limit?: number;
+}): Array<MapQuestion | McqQuestion> {
+  const excluded = new Set((params.excludePrompts ?? []).map((prompt) => prompt.trim().toLowerCase()));
+  const limit = params.limit ?? 40;
+  const out: Array<MapQuestion | McqQuestion> = [];
+  const seen = new Set<string>();
+  const consider = (question: MapQuestion | McqQuestion) => {
+    if (question.regionId !== params.regionId || question.mode !== params.mode) return;
+    if (excluded.has(question.prompt.trim().toLowerCase()) || seen.has(question.id)) return;
+    if (!broadQuestionMatches(question, params.focus)) return;
+    seen.add(question.id);
+    out.push(withStoredHindi(question));
+  };
+  for (const record of params.generated) consider(record.question);
+  for (const question of params.curated) {
+    if (question.mode === 'map' || question.mode === 'mcq') consider(question);
+    if (out.length >= limit) break;
+  }
+  return out.slice(0, limit);
+}
+
 export function curatedBankMatches(params: {
   regionId: string;
   mode: 'map' | 'mcq';

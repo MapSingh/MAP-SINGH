@@ -5,11 +5,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { GeneratedQuestionStore } from './generatedQuestionStore';
 import {
+  collectBankCandidates,
   curatedBankMatches,
   generatedBankMatches,
   mergeBankQuestions,
   questionMatchesFocus,
 } from './questionBank';
+import { ALL_QUESTIONS } from '../data/questions';
 import type { MapQuestion } from '../data/questions';
 
 function damQuestion(id: string, prompt: string): MapQuestion {
@@ -108,6 +110,19 @@ test('a partial bank hit keeps the found questions so only the missing ones need
   });
   const afterBad = await store.listBankQuestions('india');
   assert.equal(afterBad.some((record) => record.id === 'ai-map-bad'), false);
+});
+
+test('candidate search stays broad so AI can reject loosely related questions', () => {
+  const candidates = collectBankCandidates({
+    curated: ALL_QUESTIONS,
+    generated: [],
+    regionId: 'india',
+    mode: 'map',
+    focus: 'rivers of India',
+    limit: 40,
+  });
+  assert.ok(candidates.length > 0);
+  assert.equal(candidates.every((q) => q.regionId === 'india' && q.mode === 'map'), true);
 });
 
 test('curated bank search can supply existing dam questions for the same request', () => {

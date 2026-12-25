@@ -39,10 +39,10 @@ import { GeneratedQuestionStore } from './src/utils/generatedQuestionStore';
 import type { MapQuestion, McqQuestion } from './src/data/questions';
 import { isUsableHindi, questionIsBankReady } from './src/utils/hindiQuality';
 import {
-  curatedBankMatches,
-  generatedBankMatches,
+  collectBankCandidates,
   mergeBankQuestions,
 } from './src/utils/questionBank';
+import { ALL_QUESTIONS } from './src/data/questions';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -561,7 +561,7 @@ async function resolveStoredOrFreshQuestions(params: {
   seedMap?: MapQuestion[];
   seedMcq?: McqQuestion[];
 }): Promise<{ mapQuestions: MapQuestion[]; mcqQuestions: McqQuestion[]; reused: boolean }> {
-  const banked = await lookupBankQuestions(params);
+  const banked = await selectBankQuestionsWithAi(params);
   const wantMap = params.mode === 'map' || params.mode === 'both';
   const wantMcq = params.mode === 'mcq' || params.mode === 'both';
   const mapReady = !wantMap || banked.mapQuestions.length >= params.count;
@@ -615,7 +615,7 @@ async function resolveStoredOrFreshQuestions(params: {
   };
 }
 
-async function lookupBankQuestions(params: {
+async function selectBankQuestionsWithAi(params: {
   regionId: string;
   mode: 'map' | 'mcq' | 'both';
   studentPrompt: string;
@@ -628,55 +628,82 @@ async function lookupBankQuestions(params: {
   const wantMap = params.mode === 'map' || params.mode === 'both';
   const wantMcq = params.mode === 'mcq' || params.mode === 'both';
   const bankRecords = await generatedQuestionStore.listBankQuestions(params.regionId);
-  const bankMap = wantMap
-    ? mergeBankQuestions(
-        generatedBankMatches({
-          records: bankRecords,
+  const candidates = [
+    ...(wantMap
+      ? collectBankCandidates({
+          curated: ALL_QUESTIONS,
+          generated: bankRecords,
           regionId: params.regionId,
           mode: 'map',
           focus,
-          examTrack: params.examTrack,
           excludePrompts: params.excludePrompts,
-          limit: params.count,
-        }),
-        curatedBankMatches({
-          regionId: params.regionId,
-          mode: 'map',
-          focus,
-          examTrack: params.examTrack,
-          excludePrompts: params.excludePrompts,
-          limit: params.count,
-        }),
-        params.count,
-      )
-    : [];
-  const bankMcq = wantMcq
-    ? mergeBankQuestions(
-        generatedBankMatches({
-          records: bankRecords,
+        })
+      : []),
+    ...(wantMcq
+      ? collectBankCandidates({
+          curated: ALL_QUESTIONS,
+          generated: bankRecords,
           regionId: params.regionId,
           mode: 'mcq',
           focus,
-          examTrack: params.examTrack,
           excludePrompts: params.excludePrompts,
-          limit: params.count,
-        }),
-        curatedBankMatches({
-          regionId: params.regionId,
-          mode: 'mcq',
-          focus,
-          examTrack: params.examTrack,
-          excludePrompts: params.excludePrompts,
-          limit: params.count,
-        }),
-        params.count,
-      )
-    : [];
+        })
+      : []),
+  ];
+  if (candidates.length === 0 || !isAiConfigured()) {
+    return { mapQuestions: [], mcqQuestions: [] };
+  }
 
-  return {
-    mapQuestions: bankMap.filter((q): q is MapQuestion => q.mode === 'map'),
-    mcqQuestions: bankMcq.filter((q): q is McqQuestion => q.mode === 'mcq'),
-  };
+  const catalog = candidates.map((question) => ({
+    id: question.id,
+    mode: question.mode,
+    topic: question.topic,
+    classLevel: question.classLevel,
+    prompt: question.prompt,
+    promptHi: question.hindi?.prompt ?? '',
+  }));
+
+  try {
+    const interaction = await createJsonInteractionWithRetry(
+      JSON.stringify({
+        studentRequest: focus,
+        examTrack: params.examTrack,
+        needed: params.count,
+        candidates: catalog,
+      }),
+      [
+        'Understand the student request, including Hindi or English wording.',
+        'Select only candidate questions that ask for the same thing the student wants.',
+        'Reject a candidate if it is only loosely related, such as a lake question for a rivers request or a dam question for a west-flowing rivers request.',
+        'Keep class, place, and subject limits from the student request.',
+        'Return matchedIds copied exactly from the candidate ids. Return at most the needed count for each mode.',
+      ].join('\n'),
+      {
+        type: 'object',
+        properties: {
+          understoodTopic: { type: 'string' },
+          matchedIds: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['understoodTopic', 'matchedIds'],
+      },
+      1,
+      'bank_question_match',
+    );
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) return { mapQuestions: [], mcqQuestions: [] };
+    const parsed = JSON.parse(rawText) as { matchedIds?: unknown };
+    const matchedIds = new Set(
+      Array.isArray(parsed.matchedIds) ? parsed.matchedIds.filter((id): id is string => typeof id === 'string') : [],
+    );
+    const selected = candidates.filter((question) => matchedIds.has(question.id));
+    return {
+      mapQuestions: selected.filter((q): q is MapQuestion => q.mode === 'map').slice(0, params.count),
+      mcqQuestions: selected.filter((q): q is McqQuestion => q.mode === 'mcq').slice(0, params.count),
+    };
+  } catch (err) {
+    console.error('[questions] AI bank search failed:', err instanceof Error ? err.message : err);
+    return { mapQuestions: [], mcqQuestions: [] };
+  }
 }
 
 function sendAiError(res: Response, err: unknown, label: string) {
@@ -1538,29 +1565,6 @@ async function startServer() {
     const previewTrack = typeof body.examTrack === 'string' ? body.examTrack.trim() : 'all';
     const previewMode: 'map' | 'mcq' | 'both' =
       body.mode === 'map' || body.mode === 'mcq' ? body.mode : 'both';
-    if (previewExclude.length === 0) {
-      const banked = await lookupBankQuestions({
-        regionId,
-        mode: previewMode,
-        studentPrompt: previewPrompt,
-        customFocus: focus,
-        examTrack: previewTrack,
-        count: previewCount,
-      });
-      const mapReady = previewMode === 'mcq' || banked.mapQuestions.length >= previewCount;
-      const mcqReady = previewMode === 'map' || banked.mcqQuestions.length >= previewCount;
-      if (mapReady && mcqReady && (banked.mapQuestions.length > 0 || banked.mcqQuestions.length > 0)) {
-        res.json({
-          focus,
-          regionId,
-          mapQuestions: banked.mapQuestions,
-          mcqQuestions: banked.mcqQuestions,
-          reused: true,
-        });
-        return;
-      }
-    }
-
     if (!isAiConfigured()) {
       res.status(503).json({
         error: 'The AI Coach service is not configured yet. Add OPENROUTER_API_KEY on the server.',
