@@ -220,39 +220,6 @@ service cloud.firestore {
         && data.completedAt is timestamp;
     }
 
-    function isValidBillingSubscription(data, userId) {
-      return data.keys().hasAll([
-          'uid',
-          'planName',
-          'priceInr',
-          'orderId',
-          'paymentId',
-          'expiresAt',
-          'entitlementToken',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'uid',
-          'planName',
-          'priceInr',
-          'orderId',
-          'paymentId',
-          'expiresAt',
-          'entitlementToken',
-          'updatedAt'
-        ])
-        && isValidId(data.uid)
-        && data.uid == userId
-        && data.uid == request.auth.uid
-        && data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 80
-        && data.priceInr is int && data.priceInr >= 1 && data.priceInr <= 100000
-        && data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 80
-        && data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 80
-        && data.expiresAt is string && data.expiresAt.size() >= 10 && data.expiresAt.size() <= 40
-        && data.entitlementToken is string && data.entitlementToken.size() >= 20 && data.entitlementToken.size() <= 1024
-        && data.updatedAt is timestamp;
-    }
-
     // --- /users/{userId} (PII Isolated, Owner-Only) ---
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
