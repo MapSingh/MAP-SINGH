@@ -41,7 +41,6 @@ import {
   getCoachStarterPrompts,
   loadStoredCoachMessages,
   loadStoredCoachRegion,
-  matchBankQuestionsByKeywords,
   saveStoredCoachMessages,
   saveStoredCoachRegion,
   type CoachApiResponse,
@@ -59,6 +58,7 @@ import {
   type QuestionOutcome,
 } from '../utils/quizLogic';
 import { useLanguage } from '../i18n/LanguageContext';
+import { useLocalizedQuestions } from '../lib/questionTranslator';
 import { InteractiveSvgMap } from './InteractiveSvgMap';
 
 type StageMode = 'atlas' | 'map-practice' | 'mcq-practice';
@@ -290,35 +290,9 @@ export function AiTutorView({
         ? Number(effectivePlan.examTrack.replace('class-', ''))
         : 'all';
       const validUnitIds = new Set(data.units.map((u) => u.id));
-      const focusQuery = effectivePlan.customFocus || effectivePlan.title;
-
       const buildFallbackForMode = (quizMode: 'map' | 'mcq', seedOffset: number) => {
         const requestedPool =
           effectivePlan.sourceFilter !== 'all' ? NCERT_PYQ_QUESTIONS : ALL_QUESTIONS;
-
-        // First try keyword-matched curated questions for the student's specific prompt
-        if (focusQuery && focusQuery.trim().length > 2) {
-          const kwPool = matchBankQuestionsByKeywords(
-            requestedPool,
-            focusQuery,
-            quizMode,
-            targetRegion.id,
-            effectivePlan.desiredCount,
-          );
-          if (kwPool.length >= 3) {
-            return kwPool;
-          }
-          const allKwPool = matchBankQuestionsByKeywords(
-            ALL_QUESTIONS,
-            focusQuery,
-            quizMode,
-            targetRegion.id,
-            effectivePlan.desiredCount,
-          );
-          if (allKwPool.length >= 3) {
-            return allKwPool;
-          }
-        }
 
         const primary = buildQuizSessionQuestions({
           region: targetRegion,
@@ -382,6 +356,13 @@ export function AiTutorView({
       if (aiMapQuestions.length > 0) {
         mapQuestions = aiMapQuestions;
         mapSource = 'ai';
+      } else if (effectivePlan.studentPrompt || effectivePlan.customFocus) {
+        setStageError(
+          lang === 'hi'
+            ? 'इस विषय के लिए नए प्रश्न नहीं बन सके। कृपया दोबारा पूछें।'
+            : 'Could not create questions for this request. Please ask again.',
+        );
+        return;
       } else {
         mapQuestions = buildFallbackForMode('map', 0) as MapQuestion[];
         mapSource = 'bank';
@@ -401,10 +382,24 @@ export function AiTutorView({
         if (converted.length >= 2) {
           mcqQuestions = converted;
           mcqSource = 'derived';
+        } else if (effectivePlan.studentPrompt || effectivePlan.customFocus) {
+          setStageError(
+            lang === 'hi'
+              ? 'इस विषय के लिए नए प्रश्न नहीं बन सके। कृपया दोबारा पूछें।'
+              : 'Could not create questions for this request. Please ask again.',
+          );
+          return;
         } else {
           mcqQuestions = buildFallbackForMode('mcq', 17) as McqQuestion[];
           mcqSource = 'bank';
         }
+      } else if (effectivePlan.studentPrompt || effectivePlan.customFocus) {
+        setStageError(
+          lang === 'hi'
+            ? 'इस विषय के लिए नए प्रश्न नहीं बन सके। कृपया दोबारा पूछें।'
+            : 'Could not create questions for this request. Please ask again.',
+        );
+        return;
       } else {
         mcqQuestions = buildFallbackForMode('mcq', 17) as McqQuestion[];
         mcqSource = 'bank';
@@ -451,7 +446,7 @@ export function AiTutorView({
   const handleGenerateFreshSet = async (targetMode?: 'map' | 'mcq') => {
     if (!session || generatingSet) return;
     const mode = targetMode ?? (stageMode === 'map-practice' ? 'map' : 'mcq');
-    const focus = session.plan.customFocus || session.plan.title;
+    const focus = session.plan.studentPrompt || session.plan.customFocus || session.plan.title;
     const excludePrompts =
       mode === 'map'
         ? session.mapQuestions.map((q) => q.prompt)
@@ -470,6 +465,7 @@ export function AiTutorView({
         body: JSON.stringify({
           regionId: session.region.id,
           focus,
+          studentPrompt: session.plan.studentPrompt || focus,
           mode,
           count: Math.min(10, Math.max(5, session.plan.desiredCount)),
           examTrack: session.plan.examTrack,
@@ -678,10 +674,18 @@ export function AiTutorView({
     void sendMessage(initialPrompt);
   }, [initialPrompt, loading]);
 
+  const { localizedQuestions: localizedMapQuestions } = useLocalizedQuestions(
+    session?.mapQuestions ?? [],
+    lang,
+  );
+  const { localizedQuestions: localizedMcqQuestions } = useLocalizedQuestions(
+    session?.mcqQuestions ?? [],
+    lang,
+  );
   const currentMapQuestion =
-    session && stageMode === 'map-practice' ? session.mapQuestions[session.index] : undefined;
+    session && stageMode === 'map-practice' ? localizedMapQuestions[session.index] : undefined;
   const currentMcqQuestion =
-    session && stageMode === 'mcq-practice' ? session.mcqQuestions[session.index] : undefined;
+    session && stageMode === 'mcq-practice' ? localizedMcqQuestions[session.index] : undefined;
   const activeQuestionsLength =
     session && stageMode === 'map-practice'
       ? session.mapQuestions.length

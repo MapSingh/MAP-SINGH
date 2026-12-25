@@ -20,7 +20,7 @@ export function useLocalizedQuestions<T extends QuizQuestion>(
     if (lang !== 'hi') return questions as T[];
     return questions.map((q) => {
       if (isQuestionAlreadyHindi(q)) return q;
-      const stored = getStoredHindi(q.id) ?? generatedQuestionHindi(q) ?? undefined;
+      const stored = q.hindi ?? getStoredHindi(q.id) ?? generatedQuestionHindi(q) ?? undefined;
       return applyQuestionTranslation(q, stored);
     });
   }, [questions, lang]);

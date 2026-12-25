@@ -35,6 +35,9 @@ import {
 import { getAdminFirestore, writeCloudBillingSubscription } from './src/utils/firebaseAdmin';
 import { buildQuestionCacheKey } from './src/utils/questionTranslation';
 import { generateJsonWithRetry, getAiProvider, isAiConfigured } from './src/utils/aiClient';
+import { GeneratedQuestionStore } from './src/utils/generatedQuestionStore';
+import type { MapQuestion, McqQuestion } from './src/data/questions';
+import { containsDevanagari } from './src/utils/questionTranslation';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -103,11 +106,15 @@ const MAP_QUESTION_ITEM_SCHEMA = {
       type: 'string',
       description: '1-2 concise NCERT/exam factual sentences explaining why this location is right.',
     },
+    promptHi: { type: 'string', description: 'The same prompt in clear Devanagari Hindi.' },
+    hintHi: { type: 'string', description: 'The same hint in clear Devanagari Hindi.' },
+    explanationHi: { type: 'string', description: 'The same explanation in clear Devanagari Hindi.' },
+    targetNameHi: { type: 'string', description: 'Hindi display name for the target place.' },
     topic: { type: 'string' },
     subject: { type: 'string', enum: [...SUBJECTS] },
     classLevel: { type: 'integer' },
   },
-  required: ['prompt', 'hint', 'targetUnitId', 'targetName', 'explanation'],
+  required: ['prompt', 'hint', 'targetUnitId', 'targetName', 'explanation', 'promptHi', 'hintHi', 'explanationHi'],
 };
 
 const MCQ_QUESTION_ITEM_SCHEMA = {
@@ -134,11 +141,19 @@ const MCQ_QUESTION_ITEM_SCHEMA = {
       type: 'string',
       description: '1-2 concise factual sentences grounded in NCERT/standard exam texts.',
     },
+    promptHi: { type: 'string', description: 'The same prompt in clear Devanagari Hindi.' },
+    hintHi: { type: 'string', description: 'The same hint in clear Devanagari Hindi.' },
+    explanationHi: { type: 'string', description: 'The same explanation in clear Devanagari Hindi.' },
+    optionsHi: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Hindi text for the 4 options, in the same order as options.',
+    },
     topic: { type: 'string' },
     subject: { type: 'string', enum: [...SUBJECTS] },
     classLevel: { type: 'integer' },
   },
-  required: ['prompt', 'hint', 'options', 'correctIndex', 'explanation'],
+  required: ['prompt', 'hint', 'options', 'correctIndex', 'explanation', 'promptHi', 'hintHi', 'explanationHi', 'optionsHi'],
 };
 
 const COACH_RESPONSE_SCHEMA = {
@@ -259,8 +274,8 @@ function buildSystemInstruction(
   const regionName = REGION_BY_ID[candidateRegionId]?.name ?? 'India';
   const languageDirective =
     language === 'hi'
-      ? 'LANGUAGE REQUIREMENT (CRITICAL): The student selected Hindi. Write `reply`, `conceptCard` (title, bullets, examTip), `followUps`, `sessionPlan.title`, and ALL question `prompt`, `hint`, `options`, and `explanation` fields in clear, natural Hindi (Devanagari script). Keep proper exam acronyms (NCERT, UPSC, SSC, NDA, MCQ) natural. CRITICAL: Keep `targetUnitId` (and `regionId`, `subject`, `examTrack`, `markingScheme`) strictly in exact English/ID form copied verbatim from the SVG list so map click grading continues to work accurately.'
-      : 'LANGUAGE: Respond in clear, concise English.';
+      ? 'LANGUAGE REQUIREMENT (CRITICAL): The student selected Hindi. Write `reply`, `conceptCard` (title, bullets, examTip), `followUps`, and `sessionPlan.title` in clear, natural Hindi. Keep proper exam acronyms (NCERT, UPSC, SSC, NDA, MCQ) natural. CRITICAL: Keep `targetUnitId` (and `regionId`, `subject`, `examTrack`, `markingScheme`) strictly in exact English/ID form copied verbatim from the SVG list so map click grading continues to work accurately.'
+      : 'LANGUAGE: Write `reply`, `conceptCard`, `followUps`, and `sessionPlan.title` in clear, concise English.';
   const parts = [
     languageDirective,
     'You are the AtlasQuiz AI Coach — a specialized Indian Geography, History, Civics, and World Atlas tutor for CBSE Classes 7-12, UPSC Prelims, SSC/State PSC, and NDA/CDS students.',
@@ -279,6 +294,7 @@ function buildSystemInstruction(
     '6. If the topic is purely conceptual/non-map (e.g., Articles of the Constitution, Monsoon mechanism, Five-Year Plans), set `mode: "mcq"`, write strong `customMcqQuestions`, and leave `customMapQuestions` empty (or only map items that genuinely match a polygon).',
     '7. Keep `reply` warm, direct, and concise. Include a `conceptCard` with 3-5 high-yield bullet points and one sharp `examTip` whenever teaching or reviewing mistakes.',
     '8. Never ask the student for an API key. Never talk about JSON or internal tools.',
+    '9. Every generated question must be written twice: English in `prompt`, `hint`, `explanation`, and `options`, and the same question in Devanagari Hindi in `promptHi`, `hintHi`, `explanationHi`, and `optionsHi`. The two versions must ask the same thing. Do not reuse a previous question set when the student asks a different topic.',
     `Valid regionIds: ${REGION_CATALOG_TEXT}`,
     `Valid subjects: all, ${SUBJECTS.join(', ')}`,
     `Valid examTracks: all, ${EXAM_CATALOG_TEXT}`,
@@ -352,18 +368,15 @@ async function generateBespokeQuestionsForRegion(params: {
   const targetCount = Math.max(4, Math.min(10, Math.round(params.count || 8)));
   const wantMap = params.mode === 'map' || params.mode === 'both';
   const wantMcq = params.mode === 'mcq' || params.mode === 'both';
-  const isHindi = params.language === 'hi';
-
   const sysLines = [
-    isHindi
-      ? 'LANGUAGE REQUIREMENT (CRITICAL): Write every question `prompt`, `hint`, `options`, and `explanation` in clear, natural Hindi (Devanagari script). CRITICAL: Keep `targetUnitId` copied strictly verbatim from the SVG unit list below so clickable map grading remains exact.'
-      : 'LANGUAGE: Write all question prompts, hints, options, and explanations in clear English.',
+    'LANGUAGE: Write `prompt`, `hint`, `explanation`, and `options` in clear English. Write the same question in Devanagari Hindi in `promptHi`, `hintHi`, `explanationHi`, and `optionsHi`. CRITICAL: Keep `targetUnitId` copied strictly verbatim from the SVG unit list below so clickable map grading remains exact.',
     'You generate accurate, exam-grade interactive Geography/History/Polity quiz questions strictly matching the requested topic for NCERT Classes 7-12, UPSC Prelims, SSC, and NDA/CDS.',
     `Target region: "${params.regionId}" (${regionName}).`,
     `Exact topic requested: "${params.focus}".`,
     'Strict Rules:',
     `- Generate ${wantMap ? `${targetCount} mapQuestions` : '0 mapQuestions (empty array)'} and ${wantMcq ? `${targetCount} mcqQuestions` : '0 mcqQuestions (empty array)'}.`,
     '- Every single question must stay strictly on the exact requested topic (no generic filler).',
+    '- Do not repeat questions from a different topic. Each prompt in this set must be unique.',
     '- For mapQuestions: copy targetUnitId verbatim from the clickable SVG units list below. Never mention the answer unit name in prompt or hint.',
     '- For mcqQuestions: provide exactly 4 distinct options and the exact 0-based correctIndex (0..3).',
     '- Keep all facts accurate according to NCERT textbooks and standard atlases.',
@@ -423,6 +436,215 @@ async function generateBespokeQuestionsForRegion(params: {
   return { mapQuestions, mcqQuestions };
 }
 
+function questionNeedsHindi(q: MapQuestion | McqQuestion): boolean {
+  if (!q.hindi?.prompt || !containsDevanagari(q.hindi.prompt)) return true;
+  if (!q.hindi.hint || !containsDevanagari(q.hindi.hint)) return true;
+  if (!q.hindi.explanation || !containsDevanagari(q.hindi.explanation)) return true;
+  if (q.mode === 'mcq') {
+    const options = q.hindi.options ?? [];
+    return q.options.some((opt) => !options.find((hi) => hi.id === opt.id && hi.text.trim()));
+  }
+  return false;
+}
+
+async function fillMissingHindi(
+  mapQuestions: MapQuestion[],
+  mcqQuestions: McqQuestion[],
+): Promise<{ mapQuestions: MapQuestion[]; mcqQuestions: McqQuestion[] }> {
+  const missing = [...mapQuestions, ...mcqQuestions].filter(questionNeedsHindi);
+  if (missing.length === 0 || !isAiConfigured()) {
+    return { mapQuestions, mcqQuestions };
+  }
+
+  const items = missing.map((q) => ({
+    key: q.id,
+    id: q.id,
+    prompt: q.prompt,
+    hint: q.hint,
+    explanation: q.explanation,
+    topic: q.topic,
+    ...(q.mode === 'map' ? { targetName: q.targetName } : { options: q.options }),
+  }));
+
+  try {
+    const interaction = await createJsonInteractionWithRetry(
+      JSON.stringify({ items }),
+      [
+        'Translate every quiz question into crisp, natural, exam-accurate Hindi.',
+        'Copy each item key and every option id exactly.',
+        'Translate prompt, hint, explanation, topic, targetName, and option text into Devanagari Hindi.',
+        'Keep NCERT, UPSC, SSC, NDA, and place-name accuracy.',
+      ].join('\n'),
+      {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                key: { type: 'string' },
+                prompt: { type: 'string' },
+                hint: { type: 'string' },
+                explanation: { type: 'string' },
+                topic: { type: 'string' },
+                targetName: { type: 'string' },
+                options: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: { id: { type: 'string' }, text: { type: 'string' } },
+                    required: ['id', 'text'],
+                  },
+                },
+              },
+              required: ['key', 'prompt', 'hint', 'explanation'],
+            },
+          },
+        },
+        required: ['items'],
+      },
+      1,
+      'store_question_hindi',
+    );
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) return { mapQuestions, mcqQuestions };
+    const parsed = JSON.parse(rawText) as { items?: Array<Record<string, unknown>> };
+    const byKey = new Map<string, Record<string, unknown>>();
+    for (const item of parsed.items ?? []) {
+      if (item && typeof item.key === 'string') byKey.set(item.key, item);
+    }
+    const apply = <T extends MapQuestion | McqQuestion>(q: T): T => {
+      const hi = byKey.get(q.id);
+      if (!hi || typeof hi.prompt !== 'string' || !containsDevanagari(hi.prompt)) return q;
+      return {
+        ...q,
+        hindi: {
+          prompt: hi.prompt.trim(),
+          hint: typeof hi.hint === 'string' ? hi.hint.trim() : q.hint,
+          explanation: typeof hi.explanation === 'string' ? hi.explanation.trim() : q.explanation,
+          ...(typeof hi.topic === 'string' ? { topic: hi.topic.trim() } : {}),
+          ...(typeof hi.targetName === 'string' ? { targetName: hi.targetName.trim() } : {}),
+          ...(Array.isArray(hi.options)
+            ? {
+                options: hi.options
+                  .filter((opt): opt is { id: string; text: string } =>
+                    Boolean(opt) && typeof opt.id === 'string' && typeof opt.text === 'string',
+                  )
+                  .map((opt) => ({ id: opt.id, text: opt.text.trim() })),
+              }
+            : {}),
+        },
+      };
+    };
+    return {
+      mapQuestions: mapQuestions.map(apply),
+      mcqQuestions: mcqQuestions.map(apply),
+    };
+  } catch (err) {
+    console.error('[questions] Hindi fill failed:', err instanceof Error ? err.message : err);
+    return { mapQuestions, mcqQuestions };
+  }
+}
+
+async function resolveStoredOrFreshQuestions(params: {
+  regionId: string;
+  mode: 'map' | 'mcq' | 'both';
+  studentPrompt: string;
+  customFocus: string;
+  examTrack: string;
+  count: number;
+  classLevel: ClassLevel;
+  excludePrompts?: string[];
+  seedMap?: MapQuestion[];
+  seedMcq?: McqQuestion[];
+}): Promise<{ mapQuestions: MapQuestion[]; mcqQuestions: McqQuestion[]; reused: boolean }> {
+  const wantsFresh = (params.excludePrompts?.length ?? 0) > 0;
+  if (!wantsFresh) {
+    const stored = await generatedQuestionStore.findReusable({
+      regionId: params.regionId,
+      mode: params.mode,
+      studentPrompt: params.studentPrompt,
+      customFocus: params.customFocus,
+    });
+    if (stored && (stored.mapQuestions.length > 0 || stored.mcqQuestions.length > 0)) {
+      return {
+        mapQuestions: stored.mapQuestions,
+        mcqQuestions: stored.mcqQuestions,
+        reused: true,
+      };
+    }
+  }
+
+  let mapQuestions = params.seedMap ?? [];
+  let mcqQuestions = params.seedMcq ?? [];
+  const needMap = (params.mode === 'map' || params.mode === 'both') && mapQuestions.length < 3;
+  const needMcq = (params.mode === 'mcq' || params.mode === 'both') && mcqQuestions.length < 3;
+  if (needMap || needMcq || wantsFresh || mapQuestions.length + mcqQuestions.length === 0) {
+    const generated = await generateBespokeQuestionsForRegion({
+      regionId: params.regionId,
+      focus: params.studentPrompt || params.customFocus,
+      mode: params.mode,
+      count: params.count,
+      classLevel: params.classLevel,
+      examTrack: params.examTrack,
+      excludePrompts: params.excludePrompts,
+    });
+    if (generated.mapQuestions.length > mapQuestions.length || wantsFresh) {
+      mapQuestions = generated.mapQuestions.length > 0 ? generated.mapQuestions : mapQuestions;
+    }
+    if (generated.mcqQuestions.length > mcqQuestions.length || wantsFresh) {
+      mcqQuestions = generated.mcqQuestions.length > 0 ? generated.mcqQuestions : mcqQuestions;
+    }
+  }
+
+  const filled = await fillMissingHindi(mapQuestions, mcqQuestions);
+  mapQuestions = filled.mapQuestions;
+  mcqQuestions = filled.mcqQuestions;
+
+  const prompts = [...mapQuestions.map((q) => q.prompt), ...mcqQuestions.map((q) => q.prompt)];
+  const conflict = await generatedQuestionStore.findConflictingSet({
+    regionId: params.regionId,
+    studentPrompt: params.studentPrompt,
+    prompts,
+  });
+  if (conflict && !wantsFresh) {
+    const regenerated = await generateBespokeQuestionsForRegion({
+      regionId: params.regionId,
+      focus: params.studentPrompt,
+      mode: params.mode,
+      count: params.count,
+      classLevel: params.classLevel,
+      examTrack: params.examTrack,
+      excludePrompts: [
+        ...conflict.mapQuestions.map((q) => q.prompt),
+        ...conflict.mcqQuestions.map((q) => q.prompt),
+      ],
+    });
+    const refilled = await fillMissingHindi(regenerated.mapQuestions, regenerated.mcqQuestions);
+    if (refilled.mapQuestions.length + refilled.mcqQuestions.length > 0) {
+      mapQuestions = refilled.mapQuestions;
+      mcqQuestions = refilled.mcqQuestions;
+    }
+  }
+
+  if (mapQuestions.length > 0 || mcqQuestions.length > 0) {
+    await generatedQuestionStore.save({
+      id: `qs-${params.regionId}-${Date.now()}`,
+      regionId: params.regionId,
+      mode: params.mode,
+      studentPrompt: params.studentPrompt,
+      customFocus: params.customFocus,
+      examTrack: params.examTrack,
+      mapQuestions,
+      mcqQuestions,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  return { mapQuestions, mcqQuestions, reused: false };
+}
+
 function sendAiError(res: Response, err: unknown, label: string) {
   const msg = err instanceof Error ? err.message : 'Unable to reach AI Coach.';
   console.error(`[${label}] AI error:`, msg);
@@ -451,6 +673,7 @@ function sendAiError(res: Response, err: unknown, label: string) {
 }
 
 const billingStore = new BillingStore();
+const generatedQuestionStore = new GeneratedQuestionStore();
 
 function readFirebasePublicApiKey(): string | null {
   try {
@@ -1177,8 +1400,9 @@ async function startServer() {
           ? (Number(sessionPlan.examTrack.replace('class-', '')) as ClassLevel)
           : 10;
         const stamp = `${planRegionId}-${Date.now()}`;
+        const studentPrompt = latestUserMessage.slice(0, 240);
 
-        let customMapQuestions = sanitizeCoachMapQuestions(
+        const seedMap = sanitizeCoachMapQuestions(
           parsed.customMapQuestions,
           planRegionId,
           planUnits,
@@ -1189,7 +1413,7 @@ async function startServer() {
             idPrefix: `ai-map-${stamp}`,
           },
         );
-        let customMcqQuestions = sanitizeCoachMcqQuestions(
+        const seedMcq = sanitizeCoachMcqQuestions(
           parsed.customMcqQuestions,
           planRegionId,
           {
@@ -1200,39 +1424,25 @@ async function startServer() {
           },
         );
 
-        // Safety net: if Gemini switched region mid-turn or didn't supply enough valid questions
-        // for the active mode, run one focused generation pass against the exact target SVG units.
-        const needMap = sessionPlan.mode === 'map' && customMapQuestions.length < 3;
-        const needMcq = sessionPlan.mode === 'mcq' && customMcqQuestions.length < 3;
-        if (needMap || needMcq) {
-          try {
-            const regen = await generateBespokeQuestionsForRegion({
-              regionId: planRegionId,
-              focus: focusLabel,
-              mode: needMap && needMcq ? 'both' : needMap ? 'map' : 'mcq',
-              count: Math.min(10, Math.max(5, sessionPlan.desiredCount)),
-              subject: sessionPlan.subject === 'all' ? 'Geography' : sessionPlan.subject,
-              classLevel,
-              examTrack: sessionPlan.examTrack,
-              language,
-            });
-            if (regen.mapQuestions.length > customMapQuestions.length) {
-              customMapQuestions = regen.mapQuestions;
-            }
-            if (regen.mcqQuestions.length > customMcqQuestions.length) {
-              customMcqQuestions = regen.mcqQuestions;
-            }
-          } catch (regenErr) {
-            console.error('[/api/coach] Bespoke regeneration fallback failed:', regenErr);
-          }
-        }
+        const resolved = await resolveStoredOrFreshQuestions({
+          regionId: planRegionId,
+          mode: 'both',
+          studentPrompt,
+          customFocus: focusLabel,
+          examTrack: sessionPlan.examTrack,
+          count: Math.min(10, Math.max(5, sessionPlan.desiredCount)),
+          classLevel,
+          seedMap,
+          seedMcq,
+        });
 
-        if (customMapQuestions.length > 0) {
-          sessionPlan.customMapQuestions = customMapQuestions;
+        if (resolved.mapQuestions.length > 0) {
+          sessionPlan.customMapQuestions = resolved.mapQuestions;
         }
-        if (customMcqQuestions.length > 0) {
-          sessionPlan.customMcqQuestions = customMcqQuestions;
+        if (resolved.mcqQuestions.length > 0) {
+          sessionPlan.customMcqQuestions = resolved.mcqQuestions;
         }
+        sessionPlan.studentPrompt = studentPrompt;
         if (!sessionPlan.customFocus && focusLabel) {
           sessionPlan.customFocus = focusLabel;
         }
@@ -1288,6 +1498,32 @@ async function startServer() {
       return;
     }
 
+    const previewPrompt =
+      typeof body.studentPrompt === 'string' && body.studentPrompt.trim().length >= 2
+        ? body.studentPrompt.trim().slice(0, 240)
+        : focus;
+    const previewExclude = Array.isArray(body.excludePrompts)
+      ? body.excludePrompts.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    if (previewExclude.length === 0) {
+      const stored = await generatedQuestionStore.findReusable({
+        regionId,
+        mode: body.mode === 'map' || body.mode === 'mcq' ? body.mode : 'both',
+        studentPrompt: previewPrompt,
+        customFocus: focus,
+      });
+      if (stored) {
+        res.json({
+          focus,
+          regionId: stored.regionId,
+          mapQuestions: stored.mapQuestions,
+          mcqQuestions: stored.mcqQuestions,
+          reused: true,
+        });
+        return;
+      }
+    }
+
     const quota = await billingStore.consumeAiQuota(caller.subjectKey, caller.aiDailyLimit);
     if (!quota.allowed) {
       res.status(429).json({
@@ -1313,7 +1549,6 @@ async function startServer() {
     const classLevel: ClassLevel = examTrack.startsWith('class-')
       ? (Number(examTrack.replace('class-', '')) as ClassLevel)
       : 10;
-    const language: 'en' | 'hi' = body.language === 'hi' ? 'hi' : 'en';
     const excludePrompts = Array.isArray(body.excludePrompts)
       ? body.excludePrompts
           .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
@@ -1321,21 +1556,26 @@ async function startServer() {
       : [];
 
     try {
-      const result = await generateBespokeQuestionsForRegion({
+      const studentPrompt =
+        typeof body.studentPrompt === 'string' && body.studentPrompt.trim().length >= 2
+          ? body.studentPrompt.trim().slice(0, 240)
+          : focus;
+      const result = await resolveStoredOrFreshQuestions({
         regionId,
-        focus,
         mode,
-        count,
+        studentPrompt,
+        customFocus: focus,
         examTrack,
+        count,
         classLevel,
         excludePrompts,
-        language,
       });
       res.json({
         focus,
         regionId,
         mapQuestions: result.mapQuestions,
         mcqQuestions: result.mcqQuestions,
+        reused: result.reused,
         usage: {
           dateKey: quota.dateKey,
           aiUsedToday: quota.usedToday,

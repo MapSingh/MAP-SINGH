@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { GeneratedQuestionStore } from './generatedQuestionStore';
+
+test('stored AI questions are reused for the same request and kept apart for a different request', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlasquiz-qs-'));
+  const store = new GeneratedQuestionStore(dir);
+  await store.save({
+    id: 'qs-1',
+    regionId: 'india',
+    mode: 'both',
+    studentPrompt: 'Quiz me on Tropic of Cancer states',
+    customFocus: 'Tropic of Cancer States',
+    examTrack: 'all',
+    mapQuestions: [
+      {
+        id: 'ai-map-1',
+        mode: 'map',
+        regionId: 'india',
+        subject: 'Geography',
+        topic: 'Tropic of Cancer',
+        classLevel: 9,
+        prompt: 'Click the westernmost state crossed by this line.',
+        hint: 'Home to the Rann of Kutch.',
+        targetUnitId: 'gj',
+        targetName: 'Gujarat',
+        explanation: 'The Tropic of Cancer enters India through Gujarat.',
+        hindi: {
+          prompt: 'इस रेखा से कटे सबसे पश्चिमी राज्य पर क्लिक करें।',
+          hint: 'यहाँ कच्छ का रण है।',
+          explanation: 'कर्क रेखा गुजरात से भारत में प्रवेश करती है।',
+        },
+      },
+    ],
+    mcqQuestions: [],
+    createdAt: '2026-12-25T00:00:00.000Z',
+  });
+
+  const reused = await store.findReusable({
+    regionId: 'india',
+    mode: 'map',
+    studentPrompt: 'tropic of cancer states',
+  });
+  assert.equal(reused?.mapQuestions[0]?.hindi?.prompt, 'इस रेखा से कटे सबसे पश्चिमी राज्य पर क्लिक करें।');
+
+  const other = await store.findReusable({
+    regionId: 'india',
+    mode: 'map',
+    studentPrompt: 'west flowing rivers of India',
+  });
+  assert.equal(other, null);
+
+  const conflict = await store.findConflictingSet({
+    regionId: 'india',
+    studentPrompt: 'west flowing rivers of India',
+    prompts: ['Click the westernmost state crossed by this line.'],
+  });
+  assert.equal(conflict?.id, 'qs-1');
+});
