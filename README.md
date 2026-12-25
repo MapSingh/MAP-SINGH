@@ -1,4 +1,4 @@
-# AtlasQuiz
+# MapSingh
 
 Interactive map and MCQ practice for Classes 7–12, with Google Sign-In, Razorpay Pro checkout, and a server-side AI coach.
 
@@ -50,8 +50,8 @@ npm start
 Docker:
 
 ```bash
-docker build -t atlasquiz .
-docker run --env-file .env -e BILLING_STORE_PATH=/data -v atlasquiz-data:/data -p 3000:3000 atlasquiz
+docker build -t mapsingh .
+docker run --env-file .env -e BILLING_STORE_PATH=/data -v mapsingh-data:/data -p 3000:3000 mapsingh
 ```
 
 ## Phone app

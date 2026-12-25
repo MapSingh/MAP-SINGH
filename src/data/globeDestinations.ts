@@ -86,7 +86,7 @@ export const GLIDE_TARGETS: GlideTarget[] = [
   },
 ];
 
-// ISO 3166-1 numeric code -> AtlasQuiz continent / target region
+// ISO 3166-1 numeric code -> MapSingh continent / target region
 const EUROPE_IDS = new Set([
   '008', '020', '040', '056', '070', '100', '112', '191', '203', '208', '233',
   '246', '250', '276', '292', '300', '336', '348', '352', '372', '380', '428',

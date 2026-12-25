@@ -1,4 +1,4 @@
-# Security Specification — AtlasQuiz
+# Security Specification — MapSingh
 
 ## 1. Data Invariants
 1. **Student Profile Ownership & PII Isolation**: Every `/users/{userId}` document contains the student's `email` and aggregate quiz totals. Only the authenticated owner (`request.auth.uid == userId`) with a verified email (`request.auth.token.email_verified == true`) can create, update, or delete their profile, and only the owner can read it.

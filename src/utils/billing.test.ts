@@ -134,7 +134,7 @@ test('toPublicBillingConfig never exposes Razorpay secrets', () => {
 });
 
 test('BillingStore enforces daily AI limits and activates verified subscriptions', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlasquiz-billing-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mapsingh-billing-'));
   try {
     const store = new BillingStore(tmpDir);
     const day1 = new Date('2026-06-10T10:00:00Z');
@@ -169,7 +169,7 @@ test('BillingStore enforces daily AI limits and activates verified subscriptions
       paymentId: 'pay_456',
       uid: 'u1',
       email: 'student@example.com',
-      planName: 'AtlasQuiz Pro (Monthly)',
+      planName: 'MapSingh Pro (Monthly)',
       priceInr: 49,
       durationDays: 30,
       now: day1,
@@ -182,7 +182,7 @@ test('BillingStore enforces daily AI limits and activates verified subscriptions
       paymentId: 'pay_456',
       uid: 'u1',
       email: 'student@example.com',
-      planName: 'AtlasQuiz Pro (Monthly)',
+      planName: 'MapSingh Pro (Monthly)',
       priceInr: 49,
       durationDays: 30,
       now: day1,

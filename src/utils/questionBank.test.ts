@@ -68,7 +68,7 @@ test('bank search reuses matching questions and leaves a different topic out', (
 });
 
 test('a partial bank hit keeps the found questions so only the missing ones need creating', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlasquiz-bank-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mapsingh-bank-'));
   const store = new GeneratedQuestionStore(dir);
   const saved = [
     damQuestion('ai-map-dam-1', 'Click the state with the Sardar Sarovar dam.'),

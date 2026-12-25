@@ -55,7 +55,7 @@ export function Header({
           onClick={() => onNavigate('landing')}
           className="font-display text-base sm:text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 pressable hover:text-sky-800 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-sky-700 rounded cursor-pointer"
         >
-          AtlasQuiz
+          MapSingh
         </button>
 
         {/* Zone 2: Clean single-line typography navigation links with smooth underline */}

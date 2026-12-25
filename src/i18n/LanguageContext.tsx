@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { readMigratedStorageItem, writeMigratedStorageItem } from '../utils/browserStorage';
 import type { Language } from './types';
 import {
   MESSAGES,
@@ -8,11 +9,11 @@ import {
   type TranslationKey,
 } from './translations';
 
-const STORAGE_KEY = 'atlasquiz_lang';
+const STORAGE_SUFFIX = 'lang';
 
 function readInitialLanguage(): Language {
   try {
-    const saved = window.localStorage.getItem(STORAGE_KEY);
+    const saved = readMigratedStorageItem(STORAGE_SUFFIX);
     if (saved === 'en' || saved === 'hi') return saved;
   } catch {
     // Ignore storage access errors (private browsing)
@@ -37,7 +38,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   const setLang = useCallback((next: Language) => {
     setLangState(next);
     try {
-      window.localStorage.setItem(STORAGE_KEY, next);
+      writeMigratedStorageItem(STORAGE_SUFFIX, next);
     } catch {
       // Ignore storage errors
     }

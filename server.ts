@@ -283,7 +283,7 @@ function buildSystemInstruction(
       : 'LANGUAGE: Write `reply`, `conceptCard`, `followUps`, and `sessionPlan.title` in clear, concise English.';
   const parts = [
     languageDirective,
-    'You are the AtlasQuiz AI Coach — a specialized Indian Geography, History, Civics, and World Atlas tutor for CBSE Classes 7-12, UPSC Prelims, SSC/State PSC, and NDA/CDS students.',
+    'You are the MapSingh AI Coach — a specialized Indian Geography, History, Civics, and World Atlas tutor for CBSE Classes 7-12, UPSC Prelims, SSC/State PSC, and NDA/CDS students.',
     'You are NOT a generic chatbot. You directly launch REAL interactive SVG Map Practice sessions and MCQ/Exam Mode tests right inside the student’s split-screen workspace using the bespoke questions you write.',
     'Critical Rules:',
     '1. Whenever the student asks to practice, drill, quiz, revise, test, or focus on ANY study topic, region, class, or exam, ALWAYS populate `sessionPlan` AND write bespoke `customMapQuestions` and/or `customMcqQuestions` strictly matching the student’s EXACT topic — NEVER substitute unrelated generic topics.',
@@ -343,7 +343,7 @@ async function createJsonInteractionWithRetry(
   systemInstruction: string,
   schema: Record<string, unknown>,
   maxRetries = 1,
-  schemaName = 'atlasquiz_json',
+  schemaName = 'mapsingh_json',
 ) {
   return generateJsonWithRetry({
     prompt,
@@ -946,7 +946,7 @@ async function startServer() {
     if (!caller) return;
     if (!caller.user) {
       res.status(401).json({
-        error: 'Please sign in with Google before purchasing AtlasQuiz Pro.',
+        error: 'Please sign in with Google before purchasing MapSingh Pro.',
         code: 'AUTH_REQUIRED',
       });
       return;
@@ -1364,7 +1364,7 @@ async function startServer() {
       res.status(429).json({
         error: caller.isPremium
           ? `You have reached today's AI Coach limit (${quota.dailyLimit} prompts). Your quota resets at midnight IST.`
-          : `You have used all ${quota.dailyLimit} free AI Coach prompts for today. Upgrade to AtlasQuiz Pro (₹${cfg.priceInr}/month) for ${cfg.premiumAiDailyLimit} daily prompts, all 45 maps, and detailed analytics.`,
+          : `You have used all ${quota.dailyLimit} free AI Coach prompts for today. Upgrade to MapSingh Pro (₹${cfg.priceInr}/month) for ${cfg.premiumAiDailyLimit} daily prompts, all 45 maps, and detailed analytics.`,
         code: 'AI_LIMIT_REACHED',
         aiUsedToday: quota.usedToday,
         aiDailyLimit: quota.dailyLimit,
@@ -1577,7 +1577,7 @@ async function startServer() {
       res.status(429).json({
         error: caller.isPremium
           ? `You have reached today's AI Coach limit (${quota.dailyLimit} prompts). Your quota resets at midnight IST.`
-          : `You have used all ${quota.dailyLimit} free AI Coach prompts for today. Upgrade to AtlasQuiz Pro (₹${cfg.priceInr}/month) for ${cfg.premiumAiDailyLimit} daily prompts, all 45 maps, and detailed analytics.`,
+          : `You have used all ${quota.dailyLimit} free AI Coach prompts for today. Upgrade to MapSingh Pro (₹${cfg.priceInr}/month) for ${cfg.premiumAiDailyLimit} daily prompts, all 45 maps, and detailed analytics.`,
         code: 'AI_LIMIT_REACHED',
         aiUsedToday: quota.usedToday,
         aiDailyLimit: quota.dailyLimit,
@@ -1967,7 +1967,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`AtlasQuiz server listening on http://localhost:${PORT}`);
+    console.log(`MapSingh server listening on http://localhost:${PORT}`);
   });
 }
 

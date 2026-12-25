@@ -1,8 +1,8 @@
 {
-  "packageId": "app.atlasquiz.twa",
-  "host": "REPLACE_WITH_PRODUCTION_HOST",
-  "name": "AtlasQuiz",
-  "launcherName": "AtlasQuiz",
+  "packageId": "com.mapsingh.app",
+  "host": "www.mapsingh.com",
+  "name": "MapSingh",
+  "launcherName": "MapSingh",
   "display": "standalone",
   "themeColor": "#0369a1",
   "themeColorDark": "#0369a1",
@@ -16,12 +16,12 @@
   "splashScreenFadeOutDuration": 300,
   "signingKey": {
     "path": "./android.keystore",
-    "alias": "atlasquiz"
+    "alias": "mapsingh"
   },
   "appVersionName": "1.0.0",
   "appVersionCode": 1,
   "shortcuts": [],
-  "generatorApp": "atlasquiz-twa",
+  "generatorApp": "mapsingh-twa",
   "fallbackType": "customtabs",
   "features": {},
   "alphaDependencies": {
@@ -30,7 +30,7 @@
   "enableSiteSettingsShortcut": true,
   "isChromeOSOnly": false,
   "isMetaQuest": false,
-  "fullScopeUrl": "https://REPLACE_WITH_PRODUCTION_HOST/",
+  "fullScopeUrl": "https://www.mapsingh.com/",
   "minSdkVersion": 21,
   "orientation": "portrait",
   "fingerprints": [],
