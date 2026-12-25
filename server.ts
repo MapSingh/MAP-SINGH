@@ -38,6 +38,11 @@ import { generateJsonWithRetry, getAiProvider, isAiConfigured } from './src/util
 import { GeneratedQuestionStore } from './src/utils/generatedQuestionStore';
 import type { MapQuestion, McqQuestion } from './src/data/questions';
 import { isUsableHindi, questionIsBankReady } from './src/utils/hindiQuality';
+import {
+  curatedBankMatches,
+  generatedBankMatches,
+  mergeBankQuestions,
+} from './src/utils/questionBank';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -556,93 +561,122 @@ async function resolveStoredOrFreshQuestions(params: {
   seedMap?: MapQuestion[];
   seedMcq?: McqQuestion[];
 }): Promise<{ mapQuestions: MapQuestion[]; mcqQuestions: McqQuestion[]; reused: boolean }> {
-  const wantsFresh = (params.excludePrompts?.length ?? 0) > 0;
-  if (!wantsFresh) {
-    const stored = await generatedQuestionStore.findReusable({
-      regionId: params.regionId,
-      mode: params.mode,
-      studentPrompt: params.studentPrompt,
-      customFocus: params.customFocus,
-      examTrack: params.examTrack,
-    });
-    if (stored && (stored.mapQuestions.length > 0 || stored.mcqQuestions.length > 0)) {
-      return {
-        mapQuestions: stored.mapQuestions,
-        mcqQuestions: stored.mcqQuestions,
-        reused: true,
-      };
-    }
+  const banked = await lookupBankQuestions(params);
+  const wantMap = params.mode === 'map' || params.mode === 'both';
+  const wantMcq = params.mode === 'mcq' || params.mode === 'both';
+  const mapReady = !wantMap || banked.mapQuestions.length >= params.count;
+  const mcqReady = !wantMcq || banked.mcqQuestions.length >= params.count;
+  if (mapReady && mcqReady && (banked.mapQuestions.length > 0 || banked.mcqQuestions.length > 0)) {
+    return { ...banked, reused: true };
   }
 
-  let mapQuestions = params.seedMap ?? [];
-  let mcqQuestions = params.seedMcq ?? [];
-  const needMap = (params.mode === 'map' || params.mode === 'both') && mapQuestions.length < 3;
-  const needMcq = (params.mode === 'mcq' || params.mode === 'both') && mcqQuestions.length < 3;
-  if (needMap || needMcq || wantsFresh || mapQuestions.length + mcqQuestions.length === 0) {
+  const focus = params.studentPrompt || params.customFocus;
+  const bankMap = banked.mapQuestions;
+  const bankMcq = banked.mcqQuestions;
+  const missingMap = wantMap ? Math.max(0, params.count - bankMap.length) : 0;
+  const missingMcq = wantMcq ? Math.max(0, params.count - bankMcq.length) : 0;
+  let generatedMap: MapQuestion[] = [];
+  let generatedMcq: McqQuestion[] = [];
+  if ((missingMap > 0 || missingMcq > 0) && isAiConfigured()) {
     const generated = await generateBespokeQuestionsForRegion({
       regionId: params.regionId,
-      focus: params.studentPrompt || params.customFocus,
-      mode: params.mode,
-      count: params.count,
-      classLevel: params.classLevel,
-      examTrack: params.examTrack,
-      excludePrompts: params.excludePrompts,
-    });
-    if (generated.mapQuestions.length > mapQuestions.length || wantsFresh) {
-      mapQuestions = generated.mapQuestions.length > 0 ? generated.mapQuestions : mapQuestions;
-    }
-    if (generated.mcqQuestions.length > mcqQuestions.length || wantsFresh) {
-      mcqQuestions = generated.mcqQuestions.length > 0 ? generated.mcqQuestions : mcqQuestions;
-    }
-  }
-
-  const filled = await fillMissingHindi(mapQuestions, mcqQuestions);
-  mapQuestions = filled.mapQuestions.filter(questionIsBankReady);
-  mcqQuestions = filled.mcqQuestions.filter(questionIsBankReady);
-
-  const prompts = [...mapQuestions.map((q) => q.prompt), ...mcqQuestions.map((q) => q.prompt)];
-  const conflict = await generatedQuestionStore.findConflictingSet({
-    regionId: params.regionId,
-    studentPrompt: params.studentPrompt,
-    prompts,
-  });
-  if (conflict && !wantsFresh) {
-    const regenerated = await generateBespokeQuestionsForRegion({
-      regionId: params.regionId,
-      focus: params.studentPrompt,
-      mode: params.mode,
-      count: params.count,
+      focus,
+      mode: missingMap > 0 && missingMcq > 0 ? 'both' : missingMap > 0 ? 'map' : 'mcq',
+      count: Math.max(missingMap, missingMcq, 4),
       classLevel: params.classLevel,
       examTrack: params.examTrack,
       excludePrompts: [
-        ...conflict.mapQuestions.map((q) => q.prompt),
-        ...conflict.mcqQuestions.map((q) => q.prompt),
+        ...(params.excludePrompts ?? []),
+        ...bankMap.map((q) => q.prompt),
+        ...bankMcq.map((q) => q.prompt),
       ],
     });
-    const refilled = await fillMissingHindi(regenerated.mapQuestions, regenerated.mcqQuestions);
-    const completeMap = refilled.mapQuestions.filter(questionIsBankReady);
-    const completeMcq = refilled.mcqQuestions.filter(questionIsBankReady);
-    if (completeMap.length + completeMcq.length > 0) {
-      mapQuestions = completeMap;
-      mcqQuestions = completeMcq;
-    }
+    const filled = await fillMissingHindi(generated.mapQuestions, generated.mcqQuestions);
+    generatedMap = filled.mapQuestions.filter(questionIsBankReady).slice(0, missingMap);
+    generatedMcq = filled.mcqQuestions.filter(questionIsBankReady).slice(0, missingMcq);
   }
 
-  if (mapQuestions.length > 0 || mcqQuestions.length > 0) {
-    await generatedQuestionStore.save({
-      id: `qs-${params.regionId}-${Date.now()}`,
+  const mapQuestions = mergeBankQuestions(bankMap, generatedMap, params.count);
+  const mcqQuestions = mergeBankQuestions(bankMcq, generatedMcq, params.count);
+
+  if (generatedMap.length > 0 || generatedMcq.length > 0) {
+    await generatedQuestionStore.saveBankQuestions({
       regionId: params.regionId,
-      mode: params.mode,
-      studentPrompt: params.studentPrompt,
-      customFocus: params.customFocus,
+      focus,
       examTrack: params.examTrack,
-      mapQuestions,
-      mcqQuestions,
-      createdAt: new Date().toISOString(),
+      questions: [...generatedMap, ...generatedMcq],
     });
   }
 
-  return { mapQuestions, mcqQuestions, reused: false };
+  return {
+    mapQuestions,
+    mcqQuestions,
+    reused: generatedMap.length === 0 && generatedMcq.length === 0 && (bankMap.length > 0 || bankMcq.length > 0),
+  };
+}
+
+async function lookupBankQuestions(params: {
+  regionId: string;
+  mode: 'map' | 'mcq' | 'both';
+  studentPrompt: string;
+  customFocus: string;
+  examTrack: string;
+  count: number;
+  excludePrompts?: string[];
+}): Promise<{ mapQuestions: MapQuestion[]; mcqQuestions: McqQuestion[] }> {
+  const focus = params.studentPrompt || params.customFocus;
+  const wantMap = params.mode === 'map' || params.mode === 'both';
+  const wantMcq = params.mode === 'mcq' || params.mode === 'both';
+  const bankRecords = await generatedQuestionStore.listBankQuestions(params.regionId);
+  const bankMap = wantMap
+    ? mergeBankQuestions(
+        generatedBankMatches({
+          records: bankRecords,
+          regionId: params.regionId,
+          mode: 'map',
+          focus,
+          examTrack: params.examTrack,
+          excludePrompts: params.excludePrompts,
+          limit: params.count,
+        }),
+        curatedBankMatches({
+          regionId: params.regionId,
+          mode: 'map',
+          focus,
+          examTrack: params.examTrack,
+          excludePrompts: params.excludePrompts,
+          limit: params.count,
+        }),
+        params.count,
+      )
+    : [];
+  const bankMcq = wantMcq
+    ? mergeBankQuestions(
+        generatedBankMatches({
+          records: bankRecords,
+          regionId: params.regionId,
+          mode: 'mcq',
+          focus,
+          examTrack: params.examTrack,
+          excludePrompts: params.excludePrompts,
+          limit: params.count,
+        }),
+        curatedBankMatches({
+          regionId: params.regionId,
+          mode: 'mcq',
+          focus,
+          examTrack: params.examTrack,
+          excludePrompts: params.excludePrompts,
+          limit: params.count,
+        }),
+        params.count,
+      )
+    : [];
+
+  return {
+    mapQuestions: bankMap.filter((q): q is MapQuestion => q.mode === 'map'),
+    mcqQuestions: bankMcq.filter((q): q is McqQuestion => q.mode === 'mcq'),
+  };
 }
 
 function sendAiError(res: Response, err: unknown, label: string) {
@@ -1499,20 +1533,28 @@ async function startServer() {
     const previewExclude = Array.isArray(body.excludePrompts)
       ? body.excludePrompts.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
       : [];
+    const previewCountRaw = Number(body.count);
+    const previewCount = Number.isFinite(previewCountRaw) ? Math.max(4, Math.min(10, Math.round(previewCountRaw))) : 8;
+    const previewTrack = typeof body.examTrack === 'string' ? body.examTrack.trim() : 'all';
+    const previewMode: 'map' | 'mcq' | 'both' =
+      body.mode === 'map' || body.mode === 'mcq' ? body.mode : 'both';
     if (previewExclude.length === 0) {
-      const stored = await generatedQuestionStore.findReusable({
+      const banked = await lookupBankQuestions({
         regionId,
-        mode: body.mode === 'map' || body.mode === 'mcq' ? body.mode : 'both',
+        mode: previewMode,
         studentPrompt: previewPrompt,
         customFocus: focus,
-        examTrack: typeof body.examTrack === 'string' ? body.examTrack.trim() : 'all',
+        examTrack: previewTrack,
+        count: previewCount,
       });
-      if (stored) {
+      const mapReady = previewMode === 'mcq' || banked.mapQuestions.length >= previewCount;
+      const mcqReady = previewMode === 'map' || banked.mcqQuestions.length >= previewCount;
+      if (mapReady && mcqReady && (banked.mapQuestions.length > 0 || banked.mcqQuestions.length > 0)) {
         res.json({
           focus,
-          regionId: stored.regionId,
-          mapQuestions: stored.mapQuestions,
-          mcqQuestions: stored.mcqQuestions,
+          regionId,
+          mapQuestions: banked.mapQuestions,
+          mcqQuestions: banked.mcqQuestions,
           reused: true,
         });
         return;
