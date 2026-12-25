@@ -15,8 +15,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'icon-maskable.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'AtlasQuiz — Map & MCQ Practice',
-          short_name: 'AtlasQuiz',
+          name: 'MapSingh — Map & MCQ Practice',
+          short_name: 'MapSingh',
           description:
             'Interactive SVG Map quizzes, NCERT/PYQ practice, and AI Geography Coach for Classes 7–12 and competitive exams.',
           theme_color: '#0369a1',

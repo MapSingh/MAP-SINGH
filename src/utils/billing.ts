@@ -5,7 +5,7 @@ export const DEFAULT_PLAN_DURATION_DAYS = 30;
 export const DEFAULT_FREE_MAP_LIMIT = 5;
 export const DEFAULT_FREE_AI_DAILY_LIMIT = 2;
 export const DEFAULT_PREMIUM_AI_DAILY_LIMIT = 12;
-export const DEFAULT_PLAN_NAME = 'AtlasQuiz Pro (Monthly)';
+export const DEFAULT_PLAN_NAME = 'MapSingh Pro (Monthly)';
 
 export type UpgradeReason = 'map-limit' | 'ai-limit' | 'analytics' | 'general';
 

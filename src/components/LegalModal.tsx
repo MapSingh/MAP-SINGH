@@ -46,7 +46,7 @@ export function LegalModal({ initialTab = 'privacy', onOpenProfile, onClose }: L
               {isHi ? 'गोपनीयता, शर्तें और खाता हटाना' : 'Privacy, Terms & Account Deletion'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              {isHi ? 'AtlasQuiz · अद्यतन दिसंबर 2026' : 'AtlasQuiz · Updated December 2026'}
+              {isHi ? 'MapSingh · अद्यतन दिसंबर 2026' : 'MapSingh · Updated December 2026'}
             </p>
           </div>
           <button
@@ -93,16 +93,16 @@ export function LegalModal({ initialTab = 'privacy', onOpenProfile, onClose }: L
               </p>
               <p>
                 {isHi
-                  ? 'AtlasQuiz का उपयोग करने के लिए Google साइन-इन आवश्यक है। हम केवल आपका नाम, ईमेल पता, प्रोफ़ाइल चित्र (यदि उपलब्ध हो), चुनी हुई कक्षा, और क्विज़ प्रयास इतिहास सुरक्षित रखते हैं।'
-                  : 'Google Sign-In is required to use AtlasQuiz. We store only your display name, email address, optional profile photo, selected class level, and completed quiz history to sync your progress across devices.'}
+                  ? 'MapSingh का उपयोग करने के लिए Google साइन-इन आवश्यक है। हम केवल आपका नाम, ईमेल पता, प्रोफ़ाइल चित्र (यदि उपलब्ध हो), चुनी हुई कक्षा, और क्विज़ प्रयास इतिहास सुरक्षित रखते हैं।'
+                  : 'Google Sign-In is required to use MapSingh. We store only your display name, email address, optional profile photo, selected class level, and completed quiz history to sync your progress across devices.'}
               </p>
               <p className="font-semibold text-slate-900">
                 {isHi ? 'भुगतान और AI प्रश्न' : 'Payments & AI Coach Requests'}
               </p>
               <p>
                 {isHi
-                  ? 'भुगतान सुरक्षित रूप से Razorpay के माध्यम से प्रोसेस होते हैं — AtlasQuiz आपका कार्ड नंबर, UPI पिन या बैंक विवरण संग्रहीत नहीं करता। आपके Pro प्लान की पुष्टि सर्वर द्वारा हस्ताक्षरित टोकन से होती है। AI भूगोल कोच पर पूछे गए प्रश्न केवल आपके उत्तर तैयार करने के लिए सर्वर पर प्रोसेस किए जाते हैं।'
-                  : 'Payments are processed securely via Razorpay—AtlasQuiz never stores card numbers, UPI PINs, or bank credentials. Your Pro entitlement is verified via a server-signed cryptographic token. Prompts sent to the AI Geography Coach are processed on the server solely to generate your tutoring reply or quiz.'}
+                  ? 'भुगतान सुरक्षित रूप से Razorpay के माध्यम से प्रोसेस होते हैं — MapSingh आपका कार्ड नंबर, UPI पिन या बैंक विवरण संग्रहीत नहीं करता। आपके Pro प्लान की पुष्टि सर्वर द्वारा हस्ताक्षरित टोकन से होती है। AI भूगोल कोच पर पूछे गए प्रश्न केवल आपके उत्तर तैयार करने के लिए सर्वर पर प्रोसेस किए जाते हैं।'
+                  : 'Payments are processed securely via Razorpay—MapSingh never stores card numbers, UPI PINs, or bank credentials. Your Pro entitlement is verified via a server-signed cryptographic token. Prompts sent to the AI Geography Coach are processed on the server solely to generate your tutoring reply or quiz.'}
               </p>
               <p className="font-semibold text-slate-900">
                 {isHi ? 'डेटा सुरक्षा' : 'Data Protection & Sharing'}
@@ -122,8 +122,8 @@ export function LegalModal({ initialTab = 'privacy', onOpenProfile, onClose }: L
               </p>
               <p>
                 {isHi
-                  ? 'फ़्री खाते में अधिकतम 5 अलग मानचित्रों का अभ्यास और दैनिक सीमित AI कोच प्रश्न मिलते हैं। AtlasQuiz Pro मासिक पास (₹49 / 30 दिन या सर्वर सेटिंग के अनुसार) सभी 45 मानचित्र, उच्च दैनिक AI सीमा (12 प्रश्न/दिन), और विस्तृत प्रदर्शन एनालिटिक्स अनलॉक करता है।'
-                  : 'Free accounts include up to 5 unique interactive maps and a capped daily AI Coach allowance. The AtlasQuiz Pro monthly pass (₹49 / 30 days, or as configured by the publisher) unlocks all 45 maps, a higher daily AI quota (12 prompts/day), and full performance analytics.'}
+                  ? 'फ़्री खाते में अधिकतम 5 अलग मानचित्रों का अभ्यास और दैनिक सीमित AI कोच प्रश्न मिलते हैं। MapSingh Pro मासिक पास (₹49 / 30 दिन या सर्वर सेटिंग के अनुसार) सभी 45 मानचित्र, उच्च दैनिक AI सीमा (12 प्रश्न/दिन), और विस्तृत प्रदर्शन एनालिटिक्स अनलॉक करता है।'
+                  : 'Free accounts include up to 5 unique interactive maps and a capped daily AI Coach allowance. The MapSingh Pro monthly pass (₹49 / 30 days, or as configured by the publisher) unlocks all 45 maps, a higher daily AI quota (12 prompts/day), and full performance analytics.'}
               </p>
               <p className="font-semibold text-slate-900">
                 {isHi ? 'नवीनीकरण और रिफंड नीति' : 'Renewal & Refund Policy'}
@@ -158,7 +158,7 @@ export function LegalModal({ initialTab = 'privacy', onOpenProfile, onClose }: L
                 <li>{isHi ? 'आपका छात्र प्रोफ़ाइल (नाम, ईमेल, कक्षा)' : 'Your student profile (name, email, class level)'}</li>
                 <li>{isHi ? 'आपका संपूर्ण क्विज़ प्रयास इतिहास' : 'Your complete cloud quiz attempt history'}</li>
                 <li>{isHi ? 'इस डिवाइस पर सहेजे गए स्थानीय रिकॉर्ड और टोकन' : 'Local records and entitlement tokens stored on this browser'}</li>
-                <li>{isHi ? 'आपका Firebase प्रमाणीकरण खाता' : 'Your AtlasQuiz sign-in record'}</li>
+                <li>{isHi ? 'आपका Firebase प्रमाणीकरण खाता' : 'Your MapSingh sign-in record'}</li>
               </ul>
               <p className="text-xs text-slate-500">
                 {isHi

@@ -1493,7 +1493,7 @@ export function EarthGlobe({
       >
         <div className="space-y-4 max-w-sm">
           <div className="w-48 h-48 mx-auto rounded-full border border-sky-400/35 bg-gradient-to-br from-sky-900 via-sky-950 to-slate-950 shadow-[0_0_80px_rgba(56,189,248,0.22)] flex items-center justify-center">
-            <span className="font-display text-lg text-sky-100">AtlasQuiz Earth</span>
+            <span className="font-display text-lg text-sky-100">MapSingh Earth</span>
           </div>
           <p className="text-xs text-slate-400">
             Interactive 3D Earth needs WebGL enabled. Use the region links below to land directly.

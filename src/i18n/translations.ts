@@ -2,8 +2,8 @@ import type { Language } from './types';
 
 export const EN_MESSAGES = {
   // Brand & Language
-  'app.name': 'AtlasQuiz',
-  'app.title': 'AtlasQuiz — Interactive Map & MCQ Quizzes for Students',
+  'app.name': 'MapSingh',
+  'app.title': 'MapSingh — Interactive Map & MCQ Quizzes for Students',
   'lang.label': 'Language',
 
   // Primary Nav
@@ -86,7 +86,7 @@ export const EN_MESSAGES = {
   'home.openCoachBannerDesc': 'Ask for any custom map drill, state revision session, or concept breakdown.',
   'home.openCoachBannerCta': 'Open AI Coach',
   'home.showAllBtn': 'Show all {count} maps',
-  'home.footerNote': 'AtlasQuiz · Built for CBSE Class 7–12, UPSC, SSC, State PSC & NDA/CDS preparation.',
+  'home.footerNote': 'MapSingh · Built for CBSE Class 7–12, UPSC, SSC, State PSC & NDA/CDS preparation.',
   'home.footerSignedIn': 'Synced to cloud account',
   'home.footerGuest': 'Guest mode · Saved on this device',
 
@@ -240,7 +240,7 @@ export const EN_MESSAGES = {
   'profile.clearGuest': 'Reset Local History',
 
   // Login Modal
-  'login.title': 'Sign in to AtlasQuiz',
+  'login.title': 'Sign in to MapSingh',
   'login.subtitle': 'Save your scores, streaks, and weak-area progress across all your devices.',
   'login.googleBtn': 'Continue with Google',
   'login.signingIn': 'Connecting…',
@@ -270,16 +270,16 @@ export const EN_MESSAGES = {
 
   // Home Plan Banner & Map Locks
   'home.planFreeBar': 'Free plan: {used}/{limit} maps unlocked',
-  'home.planProBar': 'AtlasQuiz Pro · All {total} maps unlocked',
+  'home.planProBar': 'MapSingh Pro · All {total} maps unlocked',
   'home.planUpgradeBtn': 'Upgrade · {price}/mo',
   'home.mapLockedTag': 'Pro',
 
   // Premium / Upgrade Modal
-  'pro.badge': 'AtlasQuiz Pro',
+  'pro.badge': 'MapSingh Pro',
   'pro.activeLabel': 'Pro Active',
   'pro.freeLabel': 'Free Plan',
   'pro.navGoPro': 'Go Pro',
-  'pro.title': 'Unlock the full AtlasQuiz experience',
+  'pro.title': 'Unlock the full MapSingh experience',
   'pro.subtitle': 'Practice every map in India and the world, get deeper AI coaching, and see full exam analytics.',
   'pro.reasonMapTitle': 'You reached your {limit} free maps limit',
   'pro.reasonMapSubtitle': 'Free accounts can practice up to {limit} unique maps. Upgrade to unlock all 45 maps.',
@@ -307,7 +307,7 @@ export const EN_MESSAGES = {
   'pro.payBtn': 'Upgrade with Razorpay · {price}/month',
   'pro.openingCheckout': 'Opening Razorpay Checkout…',
   'pro.secureNote': 'Verified securely via Razorpay HMAC signature on the server.',
-  'pro.activatedMsg': 'Welcome to AtlasQuiz Pro! All 45 maps, higher AI limits, and detailed analytics are now unlocked.',
+  'pro.activatedMsg': 'Welcome to MapSingh Pro! All 45 maps, higher AI limits, and detailed analytics are now unlocked.',
   'pro.continueBtn': 'Start Practicing',
   'pro.checkoutError': 'Could not complete payment. Please try again.',
   'pro.planExpires': 'Active until {date}',
@@ -337,8 +337,8 @@ export type TranslationKey = keyof typeof EN_MESSAGES;
 
 export const HI_MESSAGES: Record<TranslationKey, string> = {
   // Brand & Language
-  'app.name': 'AtlasQuiz',
-  'app.title': 'AtlasQuiz — छात्रों के लिए इंटरैक्टिव मैप और MCQ क्विज़',
+  'app.name': 'MapSingh',
+  'app.title': 'MapSingh — छात्रों के लिए इंटरैक्टिव मैप और MCQ क्विज़',
   'lang.label': 'भाषा',
 
   // Primary Nav
@@ -421,7 +421,7 @@ export const HI_MESSAGES: Record<TranslationKey, string> = {
   'home.openCoachBannerDesc': 'किसी भी विषय पर कस्टम मैप क्विज़, राज्य रिवीज़न या अवधारणा समझने के लिए पूछें।',
   'home.openCoachBannerCta': 'AI कोच खोलें',
   'home.showAllBtn': 'सभी {count} मानचित्र दिखाएँ',
-  'home.footerNote': 'AtlasQuiz · CBSE कक्षा 7–12, UPSC, SSC, राज्य PSC और NDA/CDS तैयारी के लिए निर्मित।',
+  'home.footerNote': 'MapSingh · CBSE कक्षा 7–12, UPSC, SSC, राज्य PSC और NDA/CDS तैयारी के लिए निर्मित।',
   'home.footerSignedIn': 'क्लाउड खाते में सुरक्षित',
   'home.footerGuest': 'अतिथि मोड · इस डिवाइस पर सुरक्षित',
 
@@ -575,7 +575,7 @@ export const HI_MESSAGES: Record<TranslationKey, string> = {
   'profile.clearGuest': 'स्थानीय इतिहास साफ़ करें',
 
   // Login Modal
-  'login.title': 'AtlasQuiz में साइन इन करें',
+  'login.title': 'MapSingh में साइन इन करें',
   'login.subtitle': 'अपने स्कोर, क्रम और कमज़ोर विषयों की प्रगति सभी डिवाइस पर सुरक्षित रखें।',
   'login.googleBtn': 'Google के साथ जारी रखें',
   'login.signingIn': 'कनेक्ट हो रहा है…',
@@ -605,16 +605,16 @@ export const HI_MESSAGES: Record<TranslationKey, string> = {
 
   // Home Plan Banner & Map Locks
   'home.planFreeBar': 'फ़्री प्लान: {used}/{limit} मानचित्र अनलॉक',
-  'home.planProBar': 'AtlasQuiz Pro · सभी {total} मानचित्र अनलॉक',
+  'home.planProBar': 'MapSingh Pro · सभी {total} मानचित्र अनलॉक',
   'home.planUpgradeBtn': 'अपग्रेड · {price}/माह',
   'home.mapLockedTag': 'Pro',
 
   // Premium / Upgrade Modal
-  'pro.badge': 'AtlasQuiz Pro',
+  'pro.badge': 'MapSingh Pro',
   'pro.activeLabel': 'Pro सक्रिय',
   'pro.freeLabel': 'फ़्री प्लान',
   'pro.navGoPro': 'Pro लें',
-  'pro.title': 'पूरा AtlasQuiz अनुभव अनलॉक करें',
+  'pro.title': 'पूरा MapSingh अनुभव अनलॉक करें',
   'pro.subtitle': 'भारत और विश्व के सभी 45 मानचित्रों का अभ्यास करें, अधिक AI कोच सीमा और विस्तृत एनालिटिक्स पाएँ।',
   'pro.reasonMapTitle': 'आपने {limit} फ़्री मानचित्रों की सीमा पूरी कर ली है',
   'pro.reasonMapSubtitle': 'फ़्री खाते में अधिकतम {limit} अलग मानचित्रों का अभ्यास किया जा सकता है। सभी 45 मानचित्रों के लिए अपग्रेड करें।',
@@ -642,7 +642,7 @@ export const HI_MESSAGES: Record<TranslationKey, string> = {
   'pro.payBtn': 'Razorpay से अपग्रेड करें · {price}/माह',
   'pro.openingCheckout': 'Razorpay चेकआउट खुल रहा है…',
   'pro.secureNote': 'सर्वर पर Razorpay HMAC सिग्नेचर द्वारा सुरक्षित सत्यापन।',
-  'pro.activatedMsg': 'AtlasQuiz Pro में आपका स्वागत है! सभी 45 मानचित्र, अधिक AI सीमा और विस्तृत एनालिटिक्स अनलॉक हो गए हैं।',
+  'pro.activatedMsg': 'MapSingh Pro में आपका स्वागत है! सभी 45 मानचित्र, अधिक AI सीमा और विस्तृत एनालिटिक्स अनलॉक हो गए हैं।',
   'pro.continueBtn': 'अभ्यास शुरू करें',
   'pro.checkoutError': 'भुगतान पूरा नहीं हो सका। कृपया पुनः प्रयास करें।',
   'pro.planExpires': '{date} तक सक्रिय',

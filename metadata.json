@@ -1,5 +1,5 @@
 {
-  "name": "AtlasQuiz",
+  "name": "MapSingh",
   "description": "Interactive region-wise SVG Map quizzes and MCQ quizzes for Class 7 to 12 students across India, Rajasthan, Uttar Pradesh, Maharashtra, Madhya Pradesh, and Gujarat, with timers, 3-attempt scoring, and student profile tracking.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

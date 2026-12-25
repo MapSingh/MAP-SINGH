@@ -717,8 +717,8 @@ export function ProfileView({
             <p className="text-xs text-slate-600 leading-relaxed max-w-xl">
               {user
                 ? lang === 'hi'
-                  ? 'यह आपका प्रोफ़ाइल, पूरा क्विज़ इतिहास और AtlasQuiz साइन-इन खाता स्थायी रूप से हटा देगा।'
-                  : 'Permanently removes your student profile, cloud quiz history, and AtlasQuiz sign-in account.'
+                  ? 'यह आपका प्रोफ़ाइल, पूरा क्विज़ इतिहास और MapSingh साइन-इन खाता स्थायी रूप से हटा देगा।'
+                  : 'Permanently removes your student profile, cloud quiz history, and MapSingh sign-in account.'
                 : lang === 'hi'
                   ? 'इस ब्राउज़र पर सहेजा गया आपका सभी स्थानीय क्विज़ इतिहास साफ़ हो जाएगा।'
                   : 'Clears all guest quiz history saved in this browser.'}
@@ -768,7 +768,7 @@ export function ProfileView({
               {user
                 ? lang === 'hi'
                   ? 'यह क्रिया वापस नहीं ली जा सकती। आपका प्रोफ़ाइल, सभी क्विज़ स्कोर और साइन-इन खाता तुरंत हटा दिया जाएगा।'
-                  : 'This action cannot be undone. Your profile, all saved quiz attempts, and your AtlasQuiz sign-in record will be deleted immediately.'
+                  : 'This action cannot be undone. Your profile, all saved quiz attempts, and your MapSingh sign-in record will be deleted immediately.'
                 : lang === 'hi'
                   ? 'इस डिवाइस पर सहेजे गए सभी स्थानीय स्कोर और इतिहास हट जाएँगे।'
                   : 'All guest quiz history and scores saved on this device will be permanently removed.'}

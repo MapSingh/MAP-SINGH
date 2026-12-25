@@ -254,7 +254,7 @@ export async function startRazorpayUpgrade(params: {
       key: orderData.keyId,
       amount: orderData.amount,
       currency: orderData.currency ?? 'INR',
-      name: 'AtlasQuiz',
+      name: 'MapSingh',
       description: orderData.planName ?? DEFAULT_BILLING_PUBLIC_CONFIG.planName,
       order_id: orderData.orderId,
       prefill: {

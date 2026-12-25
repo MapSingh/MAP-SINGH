@@ -1,4 +1,4 @@
-# AtlasQuiz
+# MapSingh
 
 Interactive map and MCQ practice for Classes 7–12, with Google Sign-In, Razorpay Pro checkout, and a server-side AI coach.
 

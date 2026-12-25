@@ -81,7 +81,7 @@ async function generateWithOpenRouter(params: {
   const apiKey = getOpenRouterApiKey();
   if (!apiKey) throw new Error('OPENROUTER_API_KEY is not configured.');
 
-  const appUrl = process.env.APP_URL?.trim() || 'https://atlasquiz.app';
+  const appUrl = process.env.APP_URL?.trim() || 'https://www.mapsingh.com';
   const body = {
     model: getOpenRouterModel(),
     models: getOpenRouterFallbackModels(),
@@ -110,7 +110,7 @@ async function generateWithOpenRouter(params: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
       'HTTP-Referer': appUrl,
-      'X-Title': 'AtlasQuiz',
+      'X-Title': 'MapSingh',
     },
     body: JSON.stringify(body),
   });

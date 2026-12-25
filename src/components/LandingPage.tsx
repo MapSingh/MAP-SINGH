@@ -171,7 +171,7 @@ export function LandingPage({
           }}
           className="font-display text-lg sm:text-xl font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0 cursor-pointer hover:text-sky-300 transition-colors"
         >
-          AtlasQuiz
+          MapSingh
         </button>
 
         <nav

@@ -1,8 +1,8 @@
 {
   "packageId": "app.atlasquiz.twa",
   "host": "REPLACE_WITH_PRODUCTION_HOST",
-  "name": "AtlasQuiz",
-  "launcherName": "AtlasQuiz",
+  "name": "MapSingh",
+  "launcherName": "MapSingh",
   "display": "standalone",
   "themeColor": "#0369a1",
   "themeColorDark": "#0369a1",

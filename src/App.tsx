@@ -865,7 +865,7 @@ function QuizApp() {
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#f6f8fb] text-slate-900 px-4 py-10">
         <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-lg p-7 text-center space-y-5">
           <div className="space-y-1.5">
-            <p className="font-display text-2xl font-bold text-slate-900 tracking-tight">AtlasQuiz</p>
+            <p className="font-display text-2xl font-bold text-slate-900 tracking-tight">MapSingh</p>
             <h1 className="text-lg font-semibold text-slate-900">
               {lang === 'hi' ? 'आगे बढ़ने के लिए साइन इन करें' : 'Sign in to continue'}
             </h1>
@@ -1503,7 +1503,7 @@ function QuizApp() {
               <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-16 space-y-8">
                 <div className="max-w-2xl space-y-2">
                   <h2 className="text-2xl sm:text-3xl font-semibold text-slate-900">
-                    How AtlasQuiz Works
+                    How MapSingh Works
                   </h2>
                   <p className="text-sm sm:text-base text-slate-600">
                     Every Indian state, union territory, and global continent has a clickable SVG map ready to quiz.
