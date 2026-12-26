@@ -170,10 +170,10 @@ export function EarthGlobe({
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.12;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.shadowMap.enabled = false;
-    renderer.setClearColor(0x010207, 1);
+    renderer.setClearColor(0x010208, 1);
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -186,7 +186,7 @@ export function EarthGlobe({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x010207);
+    scene.background = new THREE.Color(0x010208);
 
     const camera = new THREE.PerspectiveCamera(33, width / height, 0.1, 140);
     const getBaseDistance = () => {
@@ -209,7 +209,7 @@ export function EarthGlobe({
     controls.autoRotate = false;
     controls.target.set(0, 0, 0);
 
-    // 1. Deep Obsidian Space Skybox with whisper-subtle Milky Way dust band
+    // 1. Photographic Deep-Space Milky Way Skybox (diagonal galactic band, dark dust rifts, warm core & subtle nebulae)
     const spaceSkyGeo = new THREE.SphereGeometry(62, 48, 32);
     const spaceSkyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
@@ -239,28 +239,71 @@ export function EarthGlobe({
             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
                 mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
         }
+        float fbm(vec3 p) {
+          float v = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 4; i++) {
+            v += a * noise(p);
+            p = p * 2.04 + vec3(1.7, 9.2, 4.3);
+            a *= 0.5;
+          }
+          return v;
+        }
         void main() {
           vec3 d = normalize(vDir);
-          vec3 mwAxis = normalize(vec3(0.46, 0.78, 0.42));
-          float band = exp(-pow(dot(d, mwAxis) * 4.4, 2.0));
-          float core = exp(-pow(length(d - normalize(vec3(0.62, -0.34, -0.71))) * 2.4, 2.0));
-          float n1 = noise(d * 5.6);
-          float n2 = noise(d * 15.0 + 3.1);
-          float dustRift = smoothstep(0.46, 0.74, noise(d * 9.5 + 1.4));
-          float dust = smoothstep(0.36, 0.84, n1 * 0.62 + n2 * 0.38) * (1.0 - dustRift * 0.38 * band);
+          // Tilt galactic plane so it sweeps diagonally across the landing-page sky behind Earth
+          vec3 mwAxis = normalize(vec3(-0.52, 0.78, 0.34));
+          float planeDist = dot(d, mwAxis);
+          float band = exp(-pow(planeDist * 3.1, 2.0));
+          float tightBand = exp(-pow(planeDist * 7.2, 2.0));
 
-          vec3 base = vec3(0.0018, 0.0036, 0.010);
-          vec3 mwCool = vec3(0.022, 0.036, 0.072);
-          vec3 mwWarm = vec3(0.044, 0.032, 0.052);
-          vec3 col = base + mix(mwCool, mwWarm, clamp(core * 0.85 + n2 * 0.3, 0.0, 1.0)) * band * dust * (1.05 + core * 0.75);
-          gl_FragColor = vec4(col, 1.0);
+          // Warm golden-amber galactic bulge positioned gracefully behind Earth's upper-left/mid void
+          vec3 coreDir = normalize(vec3(-0.18, 0.08, 0.98));
+          float core = exp(-pow(length(d - coreDir) * 1.9, 2.0));
+          vec3 nebDirA = normalize(vec3(0.45, 0.38, 0.81));
+          float nebA = exp(-pow(length(d - nebDirA) * 2.2, 2.0));
+          vec3 nebDirB = normalize(vec3(-0.66, -0.35, 0.66));
+          float nebB = exp(-pow(length(d - nebDirB) * 2.4, 2.0));
+
+          float nLow = fbm(d * 3.6);
+          float nMid = fbm(d * 8.4 + vec3(2.3, -1.7, 3.1));
+          float nFine = noise(d * 20.0 + 4.2);
+
+          // Great Rift dark absorption lane winding through the galactic center
+          float riftMask = smoothstep(0.40, 0.70, fbm(d * 6.5 + vec3(0.8, 3.4, -1.2)));
+          float dustCarve = 1.0 - riftMask * tightBand * 0.62;
+
+          // Rich astronomical palette: deep sapphire-indigo void, luminous cerulean arms, champagne core, faint rose H-alpha
+          vec3 base = vec3(0.0055, 0.0115, 0.030) + vec3(0.005, 0.011, 0.024) * (1.0 - abs(d.y));
+          vec3 mwSapphire = vec3(0.070, 0.135, 0.285);
+          vec3 mwCyan = vec3(0.082, 0.195, 0.340);
+          vec3 mwAmber = vec3(0.245, 0.165, 0.115);
+          vec3 mwRose = vec3(0.145, 0.072, 0.165);
+
+          float cloudDensity = smoothstep(0.24, 0.80, nLow * 0.54 + nMid * 0.32 + nFine * 0.14);
+          vec3 armCol = mix(mwSapphire, mwCyan, smoothstep(0.42, 0.80, nMid));
+          vec3 coreCol = mix(armCol, mwAmber, clamp(core * 0.82 + nLow * 0.16, 0.0, 1.0));
+          coreCol = mix(coreCol, mwRose, clamp((nebA * 0.45 + nebB * 0.38) * nMid, 0.0, 0.44));
+
+          vec3 col = base;
+          col += coreCol * band * cloudDensity * dustCarve * (1.35 + core * 0.85);
+          // Delicate ionized background nebula clouds giving cosmic 3D depth across the dark void
+          col += mwSapphire * nebA * nMid * 0.68;
+          col += mwRose * nebB * smoothstep(0.38, 0.80, nLow) * 0.44;
+          // Shimmering faint star-cloud glow along tight inner galactic plane
+          col += vec3(0.105, 0.145, 0.235) * tightBand * smoothstep(0.36, 0.88, nFine) * dustCarve * 0.82;
+
+          // Subtle sRGB lift so deep-space nebula dust reads cleanly on both standard and OLED displays
+          gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(0.82)), 1.0);
         }
       `,
     });
     scene.add(new THREE.Mesh(spaceSkyGeo, spaceSkyMat));
 
-    // 2. Crisp Pinpoint 3D Spectral Starfield (2,600 stars — fast & crisp)
-    const starCount = 2600;
+    // 2a. Multi-Magnitude Spectral Starfield + Galactic Star-Cloud Band (4,200 crisp stars)
+    const fieldStarCount = 3000;
+    const mwStarCount = 1200;
+    const starCount = fieldStarCount + mwStarCount;
     const starPositions = new Float32Array(starCount * 3);
     const starColors = new Float32Array(starCount * 3);
     const starSizes = new Float32Array(starCount);
@@ -272,31 +315,60 @@ export function EarthGlobe({
       return seed / 4294967296;
     };
 
+    // Orthonormal basis aligned with Milky Way skybox axis
+    const _mwNormal = new THREE.Vector3(-0.52, 0.78, 0.34).normalize();
+    const _mwU = new THREE.Vector3(0, 1, 0).cross(_mwNormal).normalize();
+    if (_mwU.lengthSq() < 0.01) _mwU.set(1, 0, 0);
+    const _mwV = new THREE.Vector3().crossVectors(_mwNormal, _mwU).normalize();
+
     const starPalette = [
-      new THREE.Color(0xc5ddff),
-      new THREE.Color(0xf6f8ff),
-      new THREE.Color(0xfff1d6),
-      new THREE.Color(0xffd09a),
-      new THREE.Color(0x9bc2ff),
+      new THREE.Color(0x9ec5ff), // Blue O/B giant
+      new THREE.Color(0xcfe2ff), // Ice-blue A star
+      new THREE.Color(0xf8faff), // Pure white F star
+      new THREE.Color(0xfff0d1), // Warm ivory G star
+      new THREE.Color(0xffcfa0), // Golden-amber K star
     ];
 
     for (let i = 0; i < starCount; i++) {
-      const u = rand() * Math.PI * 2;
-      const cosTheta = rand() * 2 - 1;
-      const sinTheta = Math.sqrt(Math.max(0, 1 - cosTheta * cosTheta));
+      let sx: number;
+      let sy: number;
+      let sz: number;
+      const isBandStar = i >= fieldStarCount;
       const r = 24 + rand() * 30;
-      starPositions[i * 3] = r * sinTheta * Math.cos(u);
-      starPositions[i * 3 + 1] = r * cosTheta;
-      starPositions[i * 3 + 2] = r * sinTheta * Math.sin(u);
+      if (isBandStar) {
+        const angle = rand() * Math.PI * 2;
+        // Gaussian-like spread tightly hugged around the Milky Way galactic plane
+        const spread = ((rand() + rand() + rand()) / 3 - 0.5) * 0.62;
+        const cosS = Math.cos(spread);
+        const sinS = Math.sin(spread);
+        const ca = Math.cos(angle) * cosS;
+        const sa = Math.sin(angle) * cosS;
+        sx = (ca * _mwU.x + sa * _mwV.x + sinS * _mwNormal.x) * r;
+        sy = (ca * _mwU.y + sa * _mwV.y + sinS * _mwNormal.y) * r;
+        sz = (ca * _mwU.z + sa * _mwV.z + sinS * _mwNormal.z) * r;
+      } else {
+        const u = rand() * Math.PI * 2;
+        const cosTheta = rand() * 2 - 1;
+        const sinTheta = Math.sqrt(Math.max(0, 1 - cosTheta * cosTheta));
+        sx = r * sinTheta * Math.cos(u);
+        sy = r * cosTheta;
+        sz = r * sinTheta * Math.sin(u);
+      }
+      starPositions[i * 3] = sx;
+      starPositions[i * 3 + 1] = sy;
+      starPositions[i * 3 + 2] = sz;
 
       const c = starPalette[Math.floor(rand() * starPalette.length)];
-      const brightness = 0.42 + Math.pow(rand(), 1.85) * 0.58;
-      starColors[i * 3] = Math.min(1, c.r * brightness);
-      starColors[i * 3 + 1] = Math.min(1, c.g * brightness);
-      starColors[i * 3 + 2] = Math.min(1, c.b * brightness);
+      const brightness = isBandStar
+        ? 0.50 + Math.pow(rand(), 1.35) * 0.50
+        : 0.62 + Math.pow(rand(), 1.35) * 0.38;
+      starColors[i * 3] = Math.min(1, c.r * brightness * 1.12);
+      starColors[i * 3 + 1] = Math.min(1, c.g * brightness * 1.12);
+      starColors[i * 3 + 2] = Math.min(1, c.b * brightness * 1.12);
 
-      // Crisp pinpoint stars with natural magnitude variation (tighter profile avoids blocky points on dpr=1)
-      starSizes[i] = 1.05 + Math.pow(rand(), 4.0) * 2.55;
+      starSizes[i] = isBandStar
+        ? 1.25 + Math.pow(rand(), 2.8) * 2.5
+        : 1.55 + Math.pow(rand(), 2.8) * 3.4;
       starPhases[i] = rand() * Math.PI * 2;
     }
 
@@ -324,7 +396,7 @@ export function EarthGlobe({
         uniform float uTime;
         void main() {
           vColor = color;
-          vTwinkle = 0.86 + 0.14 * sin(uTime * (0.7 + mod(aPhase, 1.1)) + aPhase);
+          vTwinkle = 0.80 + 0.20 * sin(uTime * (0.65 + mod(aPhase, 1.3)) + aPhase);
           vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
           gl_PointSize = aSize * uPixelRatio;
           gl_Position = projectionMatrix * mvPos;
@@ -336,8 +408,8 @@ export function EarthGlobe({
         void main() {
           float d = length(gl_PointCoord - 0.5);
           if (d > 0.5) discard;
-          float core = exp(-d * d * 24.0);
-          float halo = pow(max(0.0, 1.0 - d * 2.0), 2.4) * 0.42;
+          float core = exp(-d * d * 22.0);
+          float halo = pow(max(0.0, 1.0 - d * 2.0), 2.3) * 0.50;
           float alpha = (core + halo) * vTwinkle;
           gl_FragColor = vec4(vColor, alpha);
         }
@@ -345,17 +417,87 @@ export function EarthGlobe({
     });
     scene.add(new THREE.Points(starGeo, starMat));
 
-    // Heroic orbital 3/4 raking sunlight: sculpts Himalayas, Zagros & East Africa while curving Europe/Atlantic into golden dusk & real Black Marble night lights!
-    const sunDirection = latLonToVector3(18, 118, 1).normalize();
+    // 2b. Bright Hero Foreground Stars with delicate 4-point JWST/Hubble optical diffraction spikes
+    const heroStarCount = 72;
+    const heroPositions = new Float32Array(heroStarCount * 3);
+    const heroColors = new Float32Array(heroStarCount * 3);
+    const heroSizes = new Float32Array(heroStarCount);
+    const heroPhases = new Float32Array(heroStarCount);
+    for (let i = 0; i < heroStarCount; i++) {
+      const u = rand() * Math.PI * 2;
+      const cosTheta = rand() * 2 - 1;
+      const sinTheta = Math.sqrt(Math.max(0, 1 - cosTheta * cosTheta));
+      const r = 28 + rand() * 22;
+      heroPositions[i * 3] = r * sinTheta * Math.cos(u);
+      heroPositions[i * 3 + 1] = r * cosTheta;
+      heroPositions[i * 3 + 2] = r * sinTheta * Math.sin(u);
+      const c = starPalette[Math.floor(rand() * starPalette.length)];
+      heroColors[i * 3] = Math.min(1, c.r * 1.15);
+      heroColors[i * 3 + 1] = Math.min(1, c.g * 1.15);
+      heroColors[i * 3 + 2] = Math.min(1, c.b * 1.15);
+      heroSizes[i] = 9.0 + Math.pow(rand(), 2.2) * 11.0;
+      heroPhases[i] = rand() * Math.PI * 2;
+    }
+    const heroStarGeo = new THREE.BufferGeometry();
+    heroStarGeo.setAttribute('position', new THREE.BufferAttribute(heroPositions, 3));
+    heroStarGeo.setAttribute('color', new THREE.BufferAttribute(heroColors, 3));
+    heroStarGeo.setAttribute('aSize', new THREE.BufferAttribute(heroSizes, 1));
+    heroStarGeo.setAttribute('aPhase', new THREE.BufferAttribute(heroPhases, 1));
+    const heroStarMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexColors: true,
+      uniforms: {
+        uPixelRatio: { value: renderer.getPixelRatio() },
+        uTime: { value: 0 },
+      },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aPhase;
+        varying vec3 vColor;
+        varying float vTwinkle;
+        uniform float uPixelRatio;
+        uniform float uTime;
+        void main() {
+          vColor = color;
+          vTwinkle = 0.78 + 0.22 * sin(uTime * (0.9 + mod(aPhase, 1.4)) + aPhase);
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = aSize * uPixelRatio;
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vColor;
+        varying float vTwinkle;
+        void main() {
+          vec2 p = gl_PointCoord - 0.5;
+          float d = length(p);
+          if (d > 0.5) discard;
+          float core = exp(-d * d * 125.0);
+          float halo = exp(-d * d * 15.0) * 0.38;
+          // Crisp delicate 4-point diffraction cross
+          float spikeH = exp(-abs(p.y) * 40.0) * exp(-abs(p.x) * 4.6);
+          float spikeV = exp(-abs(p.x) * 40.0) * exp(-abs(p.y) * 4.6);
+          float spikes = (spikeH + spikeV) * 0.68;
+          float intensity = (core + halo + spikes) * vTwinkle;
+          gl_FragColor = vec4(vColor, clamp(intensity, 0.0, 1.0));
+        }
+      `,
+    });
+    scene.add(new THREE.Points(heroStarGeo, heroStarMat));
+
+    // Heroic orbital 3/4 raking sunlight: illuminates India, Himalayas & SE Asia brilliantly while curving Red Sea/Arabia/Africa/Europe into a golden dusk terminator & glowing Black Marble city lights!
+    const sunDirection = latLonToVector3(16, 129, 1).normalize();
 
     // Directional sun + physically-positioned blue Earthshine fill light from Earth's center (affects ONLY the Moon!)
-    const moonSunLight = new THREE.DirectionalLight(0xfff4df, 3.0);
+    const moonSunLight = new THREE.DirectionalLight(0xfff5e2, 3.25);
     moonSunLight.position.copy(sunDirection).multiplyScalar(18);
     scene.add(moonSunLight);
-    const moonEarthshineLight = new THREE.PointLight(0x5b94e6, 0.95, 10, 1.1);
+    const moonEarthshineLight = new THREE.PointLight(0x69a2f0, 1.15, 11, 1.05);
     moonEarthshineLight.position.set(0, 0, 0);
     scene.add(moonEarthshineLight);
-    scene.add(new THREE.AmbientLight(0x101c34, 0.08));
+    scene.add(new THREE.AmbientLight(0x13223e, 0.1));
 
     // Distant solar corona glow sprite
     const sunSpriteMat = new THREE.SpriteMaterial({
@@ -363,11 +505,11 @@ export function EarthGlobe({
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      opacity: 0.78,
+      opacity: 0.85,
     });
     const sunSprite = new THREE.Sprite(sunSpriteMat);
     sunSprite.position.copy(sunDirection).multiplyScalar(44);
-    sunSprite.scale.set(8.6, 8.6, 1);
+    sunSprite.scale.set(9.6, 9.6, 1);
     scene.add(sunSprite);
 
     // Composite Earth Group with authentic axial obliquity
@@ -468,10 +610,10 @@ export function EarthGlobe({
           float iceSup = 1.0 - smoothstep(0.26, 0.58, albedoLum);
           float ocean = waterMask * iceSup;
 
-          // Photographic natural contrast & saturation enrichment (prevents pale washed-out deserts/land!)
-          vec3 albedo = pow(max(rawAlbedo, vec3(0.0)), vec3(1.10));
+          // Photographic natural contrast & saturation enrichment (rich forests, warm deserts, crisp snow peaks)
+          vec3 albedo = pow(max(rawAlbedo, vec3(0.0)), vec3(1.16));
           float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-          albedo = clamp(mix(vec3(luma), albedo, 1.14), 0.0, 1.0);
+          albedo = clamp(mix(vec3(luma), albedo, 1.20), 0.0, 1.0);
 
           // Fast 3-tap per-pixel DEM normal mapping from 2048x1024 SRTM/GEBCO elevation map
           vec2 texel = vec2(1.0 / 2048.0, 1.0 / 1024.0);
@@ -480,8 +622,8 @@ export function EarthGlobe({
           float hN = texture2D(uElevMap, vUv + vec2(0.0, texel.y)).r;
 
           // Smooth plains stay silky photographic; high mountain chains pop with razor-sharp 3D relief!
-          float mtnGain = mix(0.75, 1.42, smoothstep(0.08, 0.42, hC));
-          float reliefScale = 14.5 * mtnGain * (1.0 - ocean * 0.95);
+          float mtnGain = mix(0.75, 1.56, smoothstep(0.08, 0.42, hC));
+          float reliefScale = 16.0 * mtnGain * (1.0 - ocean * 0.95);
           float dhdu = (hE - hC) * reliefScale;
           float dhdv = (hN - hC) * reliefScale;
           vec3 T = normalize(vWorldTangent);
@@ -490,79 +632,80 @@ export function EarthGlobe({
 
           // Fast local curvature AO sculpts Himalayan valleys, Zagros folds & Andes ridges
           float avgH = (hE + hN) * 0.5;
-          float cavity = clamp((hC - avgH) * 8.0, -0.15, 0.11) * (1.0 - ocean);
+          float cavity = clamp((hC - avgH) * 9.0, -0.18, 0.13) * (1.0 - ocean);
 
           float geoNdl = dot(geoN, L);
           float reliefNdl = dot(N, L);
           float viewCos = max(0.001, dot(geoN, V));
 
-          // Rich orbital sapphire-cobalt ocean grading with preserved turquoise coastal reefs/shelves!
-          float shelfCyan = smoothstep(0.08, 0.24, rawAlbedo.g * 0.65 + rawAlbedo.b * 0.35 - rawAlbedo.r * 0.55) * ocean;
+          // Jewel-like orbital sapphire-cobalt ocean grading with glowing turquoise coastal reefs & shelves
+          float shelfCyan = smoothstep(0.07, 0.22, rawAlbedo.g * 0.65 + rawAlbedo.b * 0.35 - rawAlbedo.r * 0.55) * ocean;
           vec3 gradedAlbedo = albedo;
-          gradedAlbedo.r *= mix(1.00, 0.82, ocean);
-          gradedAlbedo.g *= mix(1.01, mix(0.96, 1.18, shelfCyan), ocean);
-          gradedAlbedo.b *= mix(0.99, mix(1.28, 1.32, shelfCyan), ocean);
-          gradedAlbedo *= 1.0 + cavity * 0.48;
+          gradedAlbedo.r *= mix(1.00, 0.72, ocean);
+          gradedAlbedo.g *= mix(1.02, mix(0.96, 1.24, shelfCyan), ocean);
+          gradedAlbedo.b *= mix(0.98, mix(1.34, 1.38, shelfCyan), ocean);
+          gradedAlbedo *= 1.0 + cavity * 0.52;
 
           // Physical solar terminator (crisp twilight transition + warm golden-rose Mie scatter)
-          float terminator = smoothstep(-0.14, 0.22, geoNdl);
+          float terminator = smoothstep(-0.13, 0.22, geoNdl);
           float dayDiffuse = max(0.0, reliefNdl);
-          float lit = mix(max(0.0, geoNdl), dayDiffuse, 0.80) * terminator;
+          float lit = mix(max(0.0, geoNdl), dayDiffuse, 0.82) * terminator;
 
-          // Balanced NASA Blue Marble solar irradiance (no chalky blown-out Sahara/Tibet!)
-          float duskBand = exp(-pow((geoNdl - 0.03) / 0.11, 2.0)) * smoothstep(-0.12, 0.08, geoNdl);
-          vec3 noonSun = vec3(1.23, 1.19, 1.12);
-          vec3 duskSun = vec3(1.38, 0.58, 0.24);
-          vec3 sunIrrad = mix(noonSun, duskSun, duskBand * 0.64);
+          // Balanced NASA Blue Marble solar irradiance (no chalky blown-out Sahara/Tibet)
+          float duskBand = exp(-pow((geoNdl - 0.025) / 0.105, 2.0)) * smoothstep(-0.11, 0.08, geoNdl);
+          vec3 noonSun = vec3(1.26, 1.21, 1.14);
+          vec3 duskSun = vec3(1.42, 0.64, 0.26);
+          vec3 sunIrrad = mix(noonSun, duskSun, duskBand * 0.58);
 
-          // Subtle velvet blue-slate nightside ambient so continental silhouettes remain softly legible
-          vec3 nightAmbient = vec3(0.006, 0.012, 0.028) + vec3(0.008, 0.016, 0.030) * smoothstep(-0.25, 0.25, geoNdl);
+          // Velvet blue-slate nightside ambient so continental silhouettes remain softly legible
+          vec3 nightAmbient = vec3(0.007, 0.015, 0.036) + vec3(0.009, 0.018, 0.035) * smoothstep(-0.25, 0.25, geoNdl);
 
           vec3 color = gradedAlbedo * (nightAmbient + sunIrrad * lit);
 
-          // Physical GGX ocean sunglint with animated micro-wave shimmer + Schlick Fresnel sky reflection!
+          // Silky aliasing-free GGX ocean sunglint + Fresnel orbital sky reflection (zero moire striping!)
           if (ocean > 0.02 && geoNdl > -0.05) {
-            float w1 = sin(vUv.x * 2200.0 + vUv.y * 1300.0 + uTime * 1.15);
-            float w2 = cos(vUv.x * 1700.0 - vUv.y * 2000.0 - uTime * 0.85);
-            vec3 waveN = normalize(geoN + (T * w1 + B * w2) * 0.020);
+            // Ultra-smooth broad harmonic ocean swell (never aliases into screen-space diagonal stripes)
+            float s1 = sin(vWorldPos.x * 18.0 + vWorldPos.z * 14.0 + uTime * 0.55);
+            float s2 = cos(vWorldPos.y * 16.0 - vWorldPos.x * 15.0 - uTime * 0.42);
+            vec3 waveN = normalize(geoN + (T * s1 + B * s2) * 0.0045);
 
             vec3 H = normalize(L + V);
             float ndh = max(0.0, dot(waveN, H));
             float ndhGeo = max(0.0, dot(geoN, H));
             float ndlW = max(0.0, geoNdl);
             float vdh = max(0.0, dot(V, H));
-            float alphaRough = 0.21;
+            float alphaRough = 0.24;
             float a2 = alphaRough * alphaRough;
             float denom = ndh * ndh * (a2 - 1.0) + 1.0;
             float ggxD = a2 / max(3.14159265 * denom * denom, 0.0001);
             float fresnelSpec = 0.02 + 0.98 * pow(1.0 - vdh, 5.0);
-            float glint = ggxD * fresnelSpec * 0.34 * ndlW;
+            float glint = ggxD * fresnelSpec * 0.30 * ndlW;
 
-            // Broad solar sheen halo + micro sparkle across sunlit ocean basins (signature Apollo/ISS cue!)
-            float broadSheen = pow(ndhGeo, 14.0) * 0.11 * ndlW;
-            float microSparkle = pow(ndh, 96.0) * 0.22 * ndlW;
+            // Broad satin solar sheen across sunlit ocean basins (signature Apollo/ISS cue)
+            float broadSheen = pow(ndhGeo, 10.0) * 0.13 * ndlW;
+            float coreSheen = pow(ndh, 52.0) * 0.20 * ndlW;
 
-            // Fresnel reflection of blue orbital sky along curved ocean horizon
-            float skyFresnel = pow(1.0 - viewCos, 4.0) * 0.50 * smoothstep(-0.12, 0.35, geoNdl);
-            vec3 skyReflCol = mix(vec3(0.08, 0.34, 0.82), vec3(0.82, 0.42, 0.22), duskBand * 0.40);
+            // Fresnel reflection of luminous blue orbital sky along curved ocean horizon
+            float skyFresnel = pow(1.0 - viewCos, 3.8) * 0.54 * smoothstep(-0.12, 0.34, geoNdl);
+            vec3 skyReflCol = mix(vec3(0.09, 0.40, 0.94), vec3(0.88, 0.48, 0.24), duskBand * 0.34);
 
-            vec3 glintCol = mix(vec3(1.0, 0.97, 0.90), vec3(1.0, 0.66, 0.36), duskBand * 0.55);
-            color += (glintCol * (glint + broadSheen + microSparkle) + skyReflCol * skyFresnel) * ocean * terminator;
+            vec3 glintCol = mix(vec3(1.0, 0.97, 0.91), vec3(1.0, 0.68, 0.38), duskBand * 0.52);
+            color += (glintCol * (glint + broadSheen + coreSheen) + skyReflCol * skyFresnel) * ocean * terminator;
           }
 
-          // Aerial perspective: exponential Rayleigh blue cushion thickening gracefully near Earth's limb
-          float limb = pow(1.0 - viewCos, 3.5);
-          float dayAtmo = smoothstep(-0.18, 0.36, geoNdl);
-          vec3 rayleighDay = vec3(0.16, 0.45, 0.98);
-          vec3 rayleighSunset = vec3(0.98, 0.42, 0.14);
-          vec3 atmoTint = mix(rayleighDay, rayleighSunset, duskBand * 0.50 * limb * 1.45);
-          color = mix(color, atmoTint * (0.24 + 0.90 * dayAtmo), limb * (0.12 + 0.62 * dayAtmo));
+          // Aerial perspective: exponential Rayleigh sapphire cushion thickening gracefully near Earth's limb
+          float limb = pow(1.0 - viewCos, 3.4);
+          float dayAtmo = smoothstep(-0.18, 0.34, geoNdl);
+          vec3 rayleighDay = vec3(0.16, 0.49, 1.0);
+          vec3 rayleighSunset = vec3(0.99, 0.48, 0.18);
+          vec3 atmoTint = mix(rayleighDay, rayleighSunset, duskBand * 0.42 * limb * 1.35);
+          color = mix(color, atmoTint * (0.26 + 0.92 * dayAtmo), limb * (0.14 + 0.64 * dayAtmo));
 
           // Delicate golden-amber sunset scattering ribbon along the twilight horizon
-          color += vec3(0.36, 0.105, 0.026) * duskBand * limb * 0.95;
+          color += vec3(0.32, 0.11, 0.028) * duskBand * limb * 0.85;
 
-          // Real NASA 2K Black Marble city lights with lightweight 2-tap HDR metro bloom strictly on NIGHT side!
-          float nightMask = smoothstep(0.04, -0.22, geoNdl);
+          // Real NASA 2K Black Marble city lights with warm amber HDR bloom strictly on NIGHT & TWILIGHT side
+          float nightMask = smoothstep(0.075, -0.20, geoNdl);
           if (nightMask > 0.005) {
             vec3 lights = texture2D(uNightMap, vUv).rgb;
             vec2 glowStep = vec2(1.4 / 2048.0, 1.4 / 1024.0);
@@ -572,9 +715,9 @@ export function EarthGlobe({
             ) * 0.5;
             float lMag = max(lights.r, max(lights.g, lights.b));
             float gMag = max(lightsGlow.r, max(lightsGlow.g, lightsGlow.b));
-            vec3 cleanCore = lights * smoothstep(0.012, 0.060, lMag);
-            vec3 cleanHalo = lightsGlow * smoothstep(0.016, 0.088, gMag);
-            vec3 warmCities = (cleanCore * 2.25 + cleanHalo * 0.88) * vec3(1.94, 1.40, 0.80);
+            vec3 cleanCore = lights * smoothstep(0.010, 0.056, lMag);
+            vec3 cleanHalo = lightsGlow * smoothstep(0.014, 0.082, gMag);
+            vec3 warmCities = (cleanCore * 2.55 + cleanHalo * 1.05) * vec3(1.98, 1.44, 0.82);
             color += warmCities * nightMask;
           }
 
@@ -737,6 +880,59 @@ export function EarthGlobe({
     cloudMesh.renderOrder = 2;
     earthGroup.add(cloudMesh);
 
+    // 5b. High-Altitude Wispy Cirrus Veil (creates two-strata orbital parallax depth with zero extra download)
+    const cirrusGeo = new THREE.SphereGeometry(1.0132, 64, 48);
+    const cirrusMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uCloudsMap: { value: null },
+        uSunDir: { value: sunDirection.clone() },
+        uHasTextures: { value: 0.0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uCloudsMap;
+        uniform vec3 uSunDir;
+        uniform float uHasTextures;
+        varying vec2 vUv;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        void main() {
+          if (uHasTextures < 0.5) discard;
+          vec2 uvShift = vec2(vUv.x + 0.31, vUv.y);
+          float raw = texture2D(uCloudsMap, uvShift).r;
+          float wisp = smoothstep(0.32, 0.88, raw);
+          if (wisp < 0.01) discard;
+          vec3 N = normalize(vWorldNormal);
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          vec3 L = normalize(uSunDir);
+          float ndl = dot(N, L);
+          float viewCos = max(0.0, dot(N, V));
+          float day = smoothstep(-0.10, 0.30, ndl);
+          float dusk = exp(-pow((ndl - 0.02) / 0.12, 2.0)) * smoothstep(-0.12, 0.12, ndl);
+          vec3 col = mix(vec3(0.76, 0.86, 1.0), vec3(1.0, 0.68, 0.42), dusk * 0.62);
+          float alpha = wisp * 0.18 * day * smoothstep(0.0, 0.22, viewCos);
+          if (alpha < 0.004) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    const cirrusMesh = new THREE.Mesh(cirrusGeo, cirrusMat);
+    cirrusMesh.renderOrder = 2;
+    earthGroup.add(cirrusMesh);
+
     // 6. Subtle Polar Aurora Ovals (emerald-cyan ribbons shimmering strictly on night poles)
     const auroraGeo = new THREE.SphereGeometry(1.016, 48, 32);
     const auroraMat = new THREE.ShaderMaterial({
@@ -825,8 +1021,8 @@ export function EarthGlobe({
     innerAtmo.renderOrder = 4;
     earthGroup.add(innerAtmo);
 
-    // 7b. Velvety Outer Rayleigh Atmosphere Halo (hugs tight & melts seamlessly into obsidian space!)
-    const outerAtmoGeo = new THREE.SphereGeometry(1.12, 64, 48);
+    // 7b. Velvety Outer Rayleigh Atmosphere Halo (wider seamless cerulean fade + warm sunlit Mie crescent)
+    const outerAtmoGeo = new THREE.SphereGeometry(1.165, 64, 48);
     const outerAtmoMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       transparent: true,
@@ -852,16 +1048,17 @@ export function EarthGlobe({
         void main() {
           vec3 N = normalize(vWorldNormal);
           vec3 V = normalize(cameraPosition - vWorldPos);
+          vec3 L = normalize(uSunDir);
           // Smooth optical falloff that reaches exact zero well before outer shell edge
-          float radial = clamp(-dot(N, V) / 0.46, 0.0, 1.0);
-          float glow = pow(radial, 4.9) * 1.18;
-          float ndl = dot(N, normalize(uSunDir));
-          float sunSide = smoothstep(-0.32, 0.40, ndl);
-          float dusk = exp(-pow((ndl + 0.03) / 0.18, 2.0));
-          float mieHalo = pow(max(0.0, dot(-V, normalize(uSunDir))), 5.0) * 0.35;
-          vec3 col = mix(vec3(0.05, 0.22, 0.70), vec3(0.26, 0.64, 1.0), sunSide);
-          col = mix(col, vec3(0.92, 0.40, 0.16), dusk * 0.30);
-          gl_FragColor = vec4(col * glow * (0.06 + sunSide * 0.94 + mieHalo), clamp(glow, 0.0, 1.0));
+          float radial = clamp(-dot(N, V) / 0.49, 0.0, 1.0);
+          float glow = pow(radial, 5.2) * 1.42;
+          float ndl = dot(N, L);
+          float sunSide = smoothstep(-0.34, 0.42, ndl);
+          float dusk = exp(-pow((ndl + 0.02) / 0.16, 2.0));
+          float mieHalo = pow(max(0.0, dot(-V, L)), 4.6) * 0.46;
+          vec3 col = mix(vec3(0.04, 0.24, 0.78), vec3(0.28, 0.68, 1.0), sunSide);
+          col = mix(col, vec3(0.95, 0.46, 0.20), dusk * 0.24);
+          gl_FragColor = vec4(col * glow * (0.08 + sunSide * 0.92 + mieHalo), clamp(glow, 0.0, 1.0));
         }
       `,
     });
@@ -1010,7 +1207,7 @@ export function EarthGlobe({
 
     // Dynamic sun mode switcher (Dramatic Studio 3/4 vs Real-Time UTC Live Sun!)
     applySunModeRef.current = (useLive: boolean) => {
-      const target = useLive ? getLiveUtcSubsolar() : { lat: 18, lon: 118 };
+      const target = useLive ? getLiveUtcSubsolar() : { lat: 16, lon: 129 };
       const nextDir = latLonToVector3(target.lat, target.lon, 1).normalize();
       sunDirection.copy(nextDir);
       moonSunLight.position.copy(nextDir).multiplyScalar(18);
@@ -1018,6 +1215,7 @@ export function EarthGlobe({
       earthMat.uniforms.uSunDir.value.copy(nextDir);
       cloudShadowMat.uniforms.uSunDir.value.copy(nextDir);
       cloudMat.uniforms.uSunDir.value.copy(nextDir);
+      cirrusMat.uniforms.uSunDir.value.copy(nextDir);
       auroraMat.uniforms.uSunDir.value.copy(nextDir);
       innerAtmoMat.uniforms.uSunDir.value.copy(nextDir);
       outerAtmoMat.uniforms.uSunDir.value.copy(nextDir);
@@ -1026,18 +1224,23 @@ export function EarthGlobe({
       applySunModeRef.current(true);
     }
 
-    // 11. Distant Orbiting Real NASA LRO Textured Moon
-    const moonGeo = new THREE.SphereGeometry(0.095, 32, 24);
+    // 11. Distant Orbiting Real NASA LRO Textured Moon (framed gracefully in upper-right deep space!)
+    const moonGeo = new THREE.SphereGeometry(0.125, 36, 28);
     const moonMat = new THREE.MeshStandardMaterial({
-      color: 0xd9d6ce,
-      roughness: 0.96,
+      color: 0xe6e1d5,
+      roughness: 0.94,
       metalness: 0.0,
     });
     const moonMesh = new THREE.Mesh(moonGeo, moonMat);
     scene.add(moonMesh);
-    let moonAngle = 2.9;
+    let moonAngle = 2.18;
+    moonMesh.position.set(
+      Math.cos(moonAngle) * 3.45,
+      Math.sin(moonAngle * 0.7) * 0.22 + 0.44,
+      Math.sin(moonAngle) * 3.45,
+    );
 
-    // Load genuine 4K NASA Blue Marble, SRTM DEM, Water Mask, Black Marble & MODIS Cloud textures
+    // Load genuine NASA 2K Blue Marble, SRTM DEM, Water Mask, Black Marble & MODIS Cloud textures
     void buildEarthTextures(renderer.capabilities.getMaxAnisotropy()).then((bundle) => {
       if (disposed) {
         bundle.dispose();
@@ -1056,9 +1259,12 @@ export function EarthGlobe({
       cloudMat.uniforms.uCloudsMap.value = bundle.cloudsMap;
       cloudMat.uniforms.uHasTextures.value = 1.0;
 
+      cirrusMat.uniforms.uCloudsMap.value = bundle.cloudsMap;
+      cirrusMat.uniforms.uHasTextures.value = 1.0;
+
       moonMat.map = bundle.moonMap;
       moonMat.bumpMap = bundle.moonMap;
-      moonMat.bumpScale = 0.018;
+      moonMat.bumpScale = 0.024;
       moonMat.needsUpdate = true;
 
       sunSpriteMat.map = bundle.glowSpriteMap;
@@ -1267,7 +1473,9 @@ export function EarthGlobe({
       controls.minDistance = w < 640 ? 1.9 : 1.6;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      starMat.uniforms.uPixelRatio.value = renderer.getPixelRatio();
+      const nextPr = renderer.getPixelRatio();
+      starMat.uniforms.uPixelRatio.value = nextPr;
+      heroStarMat.uniforms.uPixelRatio.value = nextPr;
     };
     window.addEventListener('resize', handleResize);
     handleResize();
@@ -1337,6 +1545,7 @@ export function EarthGlobe({
 
       const sec = now * 0.001;
       starMat.uniforms.uTime.value = sec;
+      heroStarMat.uniforms.uTime.value = sec;
       earthMat.uniforms.uTime.value = sec;
       auroraMat.uniforms.uTime.value = sec;
       overlayGroup.visible = showOverlaysRef.current;
@@ -1355,18 +1564,19 @@ export function EarthGlobe({
         currentDotGeo.attributes.position.needsUpdate = true;
       }
 
-      // Gentle independent planetary cloud drift matching cloud drop shadows
+      // Gentle independent planetary cloud drift (high cirrus drifts subtly faster for parallax depth)
       cloudMesh.rotation.y += dt * 0.009;
       cloudShadowMesh.rotation.y = cloudMesh.rotation.y;
+      cirrusMesh.rotation.y += dt * 0.0135;
 
       // Slowly orbit Moon in deep distance
-      moonAngle += dt * 0.025;
+      moonAngle += dt * 0.016;
       moonMesh.position.set(
-        Math.cos(moonAngle) * 3.35,
-        Math.sin(moonAngle * 0.7) * 0.42 + 0.74,
-        Math.sin(moonAngle) * 3.35,
+        Math.cos(moonAngle) * 3.45,
+        Math.sin(moonAngle * 0.7) * 0.22 + 0.44,
+        Math.sin(moonAngle) * 3.45,
       );
-      moonMesh.rotation.y += dt * 0.03;
+      moonMesh.rotation.y += dt * 0.024;
 
       if (flight && flight.active) {
         flight.elapsed += dt;
@@ -1454,12 +1664,16 @@ export function EarthGlobe({
       spaceSkyMat.dispose();
       starGeo.dispose();
       starMat.dispose();
+      heroStarGeo.dispose();
+      heroStarMat.dispose();
       earthGeo.dispose();
       earthMat.dispose();
       cloudShadowGeo.dispose();
       cloudShadowMat.dispose();
       cloudGeo.dispose();
       cloudMat.dispose();
+      cirrusGeo.dispose();
+      cirrusMat.dispose();
       auroraGeo.dispose();
       auroraMat.dispose();
       innerAtmoGeo.dispose();

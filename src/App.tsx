@@ -750,7 +750,13 @@ function QuizApp() {
                   : 'Your cloud quiz data was deleted. For security, please sign out, sign back in, and click Delete Account once more to finish removing your login.',
             };
           }
-          await signOut(auth);
+          return {
+            ok: false,
+            error:
+              lang === 'hi'
+                ? 'आपके क्लाउड डेटा हटा दिए गए हैं, लेकिन लॉग-इन खाता हटाया नहीं जा सका। कृपया पुनः साइन इन करके फिर से प्रयास करें।'
+                : 'Your cloud quiz data was deleted, but your sign-in account could not be removed right now. Please sign in again and retry Delete Account.',
+          };
         }
       }
       try {

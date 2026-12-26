@@ -11,8 +11,9 @@
   "backgroundColor": "#f6f8fb",
   "enableNotifications": false,
   "startUrl": "/",
-  "iconUrl": "/pwa-512x512.png",
-  "maskableIconUrl": "/pwa-maskable-512x512.png",
+  "iconUrl": "https://www.mapsingh.com/pwa-512x512.png",
+  "maskableIconUrl": "https://www.mapsingh.com/pwa-maskable-512x512.png",
+  "webManifestUrl": "https://www.mapsingh.com/manifest.webmanifest",
   "splashScreenFadeOutDuration": 300,
   "signingKey": {
     "path": "./android.keystore",
@@ -20,8 +21,9 @@
   },
   "appVersionName": "1.0.0",
   "appVersionCode": 1,
+  "appVersion": "1.0.0",
   "shortcuts": [],
-  "generatorApp": "mapsingh-twa",
+  "generatorApp": "bubblewrap-cli",
   "fallbackType": "customtabs",
   "features": {},
   "alphaDependencies": {

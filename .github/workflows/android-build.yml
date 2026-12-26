@@ -1,0 +1,106 @@
+name: Build Android App (AAB & APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'App version name (e.g. 1.0.1)'
+        required: false
+        default: ''
+      version_code:
+        description: 'App version code integer (increment for each Play Store upload)'
+        required: false
+        default: ''
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required signing secrets
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          KEYSTORE_PW: ${{ secrets.BUBBLEWRAP_KEYSTORE_PASSWORD }}
+          KEY_PW: ${{ secrets.BUBBLEWRAP_KEY_PASSWORD }}
+        run: |
+          if [ -z "$SIGNING_KEY" ] || [ -z "$KEYSTORE_PW" ] || [ -z "$KEY_PW" ]; then
+            echo "::error::Missing GitHub Secrets. Add SIGNING_KEY (base64 android.keystore), BUBBLEWRAP_KEYSTORE_PASSWORD, and BUBBLEWRAP_KEY_PASSWORD in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Configure Bubblewrap SDK paths
+        run: |
+          mkdir -p "$HOME/.bubblewrap"
+          printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "$JAVA_HOME" "$ANDROID_HOME" > "$HOME/.bubblewrap/config.json"
+
+      - name: Decode signing keystore
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          printf '%s' "$SIGNING_KEY" | base64 --decode > android.keystore
+
+      - name: Optionally bump version from workflow inputs
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("twa-manifest.json", "utf8"));
+            if (process.env.INPUT_VERSION_NAME) {
+              m.appVersionName = process.env.INPUT_VERSION_NAME;
+              m.appVersion = process.env.INPUT_VERSION_NAME;
+            }
+            if (process.env.INPUT_VERSION_CODE) {
+              const code = Number.parseInt(process.env.INPUT_VERSION_CODE, 10);
+              if (!Number.isInteger(code) || code < 1) throw new Error("version_code must be a positive integer");
+              m.appVersionCode = code;
+            }
+            fs.writeFileSync("twa-manifest.json", JSON.stringify(m, null, 2) + "\n");
+          '
+
+      - name: Install Bubblewrap CLI
+        run: npm install -g @bubblewrap/cli
+
+      - name: Generate and build signed Android App Bundle (AAB) and APK
+        env:
+          BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.BUBBLEWRAP_KEYSTORE_PASSWORD }}
+          BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.BUBBLEWRAP_KEY_PASSWORD }}
+        run: |
+          mkdir -p twa-build
+          cp twa-manifest.json twa-build/twa-manifest.json
+          cp android.keystore twa-build/android.keystore
+          cd twa-build
+          bubblewrap update --skipVersionUpgrade
+          bubblewrap build
+
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f android.keystore twa-build/android.keystore
+
+      - name: Upload AAB and APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapsingh-android-release
+          if-no-files-found: error
+          path: |
+            twa-build/app-release-bundle.aab
+            twa-build/app-release-signed.apk

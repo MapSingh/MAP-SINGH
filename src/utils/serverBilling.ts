@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { sql, usesDatabase } from '../lib/db';
+import { sql, usesDatabase, withDatabaseTransaction } from '../lib/db';
 import {
   DEFAULT_FREE_AI_DAILY_LIMIT,
   DEFAULT_FREE_MAP_LIMIT,
@@ -346,6 +346,7 @@ export class BillingStore {
   private readonly useDatabase: boolean;
   private data: BillingStoreData;
   private burstWindows = new Map<string, number[]>();
+  private writeQueue: Promise<unknown> = Promise.resolve();
 
   constructor(storeDir?: string) {
     const dir = storeDir ?? process.env.BILLING_STORE_PATH?.trim() ?? path.resolve(process.cwd(), '.data');
@@ -399,6 +400,49 @@ export class BillingStore {
     return this.normalize(parsed);
   }
 
+  private runExclusive<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.writeQueue.then(task, task);
+    this.writeQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private async mutate<T>(mutator: (data: BillingStoreData) => T): Promise<T> {
+    return this.runExclusive(async () => {
+      if (this.useDatabase) {
+        return withDatabaseTransaction(async (query) => {
+          const rows = await query<{ payload: BillingStoreData | string }>(
+            'select payload from billing_state where id = $1 for update',
+            ['default'],
+          );
+          const payload = rows[0]?.payload;
+          const parsed =
+            !payload
+              ? undefined
+              : typeof payload === 'string'
+                ? (JSON.parse(payload) as Partial<BillingStoreData>)
+                : payload;
+          const data = this.normalize(parsed);
+          const result = mutator(data);
+          await query(
+            `insert into billing_state (id, payload, updated_at)
+             values ($1, $2::jsonb, now())
+             on conflict (id) do update set payload = excluded.payload, updated_at = now()`,
+            ['default', JSON.stringify(data)],
+          );
+          this.data = data;
+          return result;
+        });
+      }
+      this.data = this.loadFile();
+      const result = mutator(this.data);
+      await this.persist();
+      return result;
+    });
+  }
+
   private async reload(): Promise<void> {
     this.data = this.useDatabase ? await this.loadDatabase() : this.loadFile();
   }
@@ -442,9 +486,9 @@ export class BillingStore {
   }
 
   async saveOrder(order: PaymentOrderRecord): Promise<void> {
-    await this.reload();
-    this.data.orders[order.orderId] = order;
-    await this.persist();
+    await this.mutate((data) => {
+      data.orders[order.orderId] = order;
+    });
   }
 
   async getOrder(orderId: string): Promise<PaymentOrderRecord | null> {
@@ -462,55 +506,55 @@ export class BillingStore {
     durationDays: number;
     now?: Date;
   }): Promise<SubscriptionRecord> {
-    await this.reload();
-    const now = params.now ?? new Date();
-    const existingOrder = this.data.orders[params.orderId];
-    const processed = this.data.processedPayments[params.paymentId];
-    if (
-      (existingOrder?.status === 'paid' && existingOrder.paymentId === params.paymentId) ||
-      (processed && processed.orderId === params.orderId && processed.uid === params.uid)
-    ) {
-      const current = this.data.subscriptions[params.uid];
-      if (current) return current;
-    }
-    if (processed && (processed.orderId !== params.orderId || processed.uid !== params.uid)) {
-      const current = this.data.subscriptions[processed.uid];
-      if (current) return current;
-    }
+    return this.mutate((data) => {
+      const now = params.now ?? new Date();
+      const existingOrder = data.orders[params.orderId];
+      const processed = data.processedPayments[params.paymentId];
+      if (
+        (existingOrder?.status === 'paid' && existingOrder.paymentId === params.paymentId) ||
+        (processed && processed.orderId === params.orderId && processed.uid === params.uid)
+      ) {
+        const current = data.subscriptions[params.uid];
+        if (current) return current;
+      }
+      if (processed && (processed.orderId !== params.orderId || processed.uid !== params.uid)) {
+        const current = data.subscriptions[processed.uid];
+        if (current) return current;
+      }
 
-    const existingSub = this.data.subscriptions[params.uid];
-    const baseMs =
-      existingSub && Date.parse(existingSub.expiresAt) > now.getTime()
-        ? Date.parse(existingSub.expiresAt)
-        : now.getTime();
-    const expiresAt = new Date(baseMs + params.durationDays * 24 * 60 * 60 * 1000).toISOString();
+      const existingSub = data.subscriptions[params.uid];
+      const baseMs =
+        existingSub && Date.parse(existingSub.expiresAt) > now.getTime()
+          ? Date.parse(existingSub.expiresAt)
+          : now.getTime();
+      const expiresAt = new Date(baseMs + params.durationDays * 24 * 60 * 60 * 1000).toISOString();
 
-    const sub: SubscriptionRecord = {
-      uid: params.uid,
-      email: params.email,
-      planName: params.planName,
-      priceInr: params.priceInr,
-      orderId: params.orderId,
-      paymentId: params.paymentId,
-      startedAt: now.toISOString(),
-      expiresAt,
-      source: 'razorpay',
-    };
-    this.data.subscriptions[params.uid] = sub;
+      const sub: SubscriptionRecord = {
+        uid: params.uid,
+        email: params.email,
+        planName: params.planName,
+        priceInr: params.priceInr,
+        orderId: params.orderId,
+        paymentId: params.paymentId,
+        startedAt: now.toISOString(),
+        expiresAt,
+        source: 'razorpay',
+      };
+      data.subscriptions[params.uid] = sub;
 
-    const order = this.data.orders[params.orderId];
-    if (order) {
-      order.status = 'paid';
-      order.paymentId = params.paymentId;
-    }
-    this.data.processedPayments[params.paymentId] = {
-      orderId: params.orderId,
-      uid: params.uid,
-      activatedAt: now.toISOString(),
-    };
+      const order = data.orders[params.orderId];
+      if (order) {
+        order.status = 'paid';
+        order.paymentId = params.paymentId;
+      }
+      data.processedPayments[params.paymentId] = {
+        orderId: params.orderId,
+        uid: params.uid,
+        activatedAt: now.toISOString(),
+      };
 
-    await this.persist();
-    return sub;
+      return sub;
+    });
   }
 
   async getActiveSubscription(uid: string, nowMs: number = Date.now()): Promise<SubscriptionRecord | null> {
@@ -542,49 +586,50 @@ export class BillingStore {
     dailyLimit: number;
     remainingToday: number;
   }> {
-    await this.reload();
-    const dateKey = getIstDateKey(now);
-    const current = await this.getAiUsageToday(subjectKey, now);
-    if (current.count >= dailyLimit) {
-      return {
-        allowed: false,
-        dateKey,
-        usedToday: current.count,
-        dailyLimit,
-        remainingToday: 0,
-      };
-    }
-    const nextCount = current.count + 1;
-    this.data.aiUsage[subjectKey] = { dateKey, count: nextCount };
+    return this.mutate((data) => {
+      const dateKey = getIstDateKey(now);
+      const entry = data.aiUsage[subjectKey];
+      const currentCount = entry && entry.dateKey === dateKey ? Math.max(0, entry.count) : 0;
+      if (currentCount >= dailyLimit) {
+        return {
+          allowed: false,
+          dateKey,
+          usedToday: currentCount,
+          dailyLimit,
+          remainingToday: 0,
+        };
+      }
+      const nextCount = currentCount + 1;
+      data.aiUsage[subjectKey] = { dateKey, count: nextCount };
 
-    // Keep map compact by pruning stale date keys when large
-    const keys = Object.keys(this.data.aiUsage);
-    if (keys.length > 5000) {
-      for (const k of keys) {
-        if (this.data.aiUsage[k].dateKey !== dateKey) {
-          delete this.data.aiUsage[k];
+      // Keep map compact by pruning stale date keys when large
+      const keys = Object.keys(data.aiUsage);
+      if (keys.length > 5000) {
+        for (const k of keys) {
+          if (data.aiUsage[k].dateKey !== dateKey) {
+            delete data.aiUsage[k];
+          }
         }
       }
-    }
-    await this.persist();
-    return {
-      allowed: true,
-      dateKey,
-      usedToday: nextCount,
-      dailyLimit,
-      remainingToday: getRemainingAiQuota(nextCount, dailyLimit),
-    };
+      return {
+        allowed: true,
+        dateKey,
+        usedToday: nextCount,
+        dailyLimit,
+        remainingToday: getRemainingAiQuota(nextCount, dailyLimit),
+      };
+    });
   }
 
   async refundAiQuota(subjectKey: string, dateKey: string): Promise<void> {
-    await this.reload();
-    const entry = this.data.aiUsage[subjectKey];
-    if (!entry || entry.dateKey !== dateKey || entry.count <= 0) return;
-    entry.count -= 1;
-    if (entry.count === 0) {
-      delete this.data.aiUsage[subjectKey];
-    }
-    await this.persist();
+    await this.mutate((data) => {
+      const entry = data.aiUsage[subjectKey];
+      if (!entry || entry.dateKey !== dateKey || entry.count <= 0) return;
+      entry.count -= 1;
+      if (entry.count === 0) {
+        delete data.aiUsage[subjectKey];
+      }
+    });
   }
 
   async getProcessedPayment(paymentId: string): Promise<{ orderId: string; uid: string; activatedAt: string } | null> {

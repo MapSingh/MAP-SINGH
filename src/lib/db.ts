@@ -10,6 +10,11 @@ export function usesDatabase(): boolean {
   return databaseUrl !== '' || published;
 }
 
+export type SqlQueryFn = <T = Record<string, unknown>>(
+  text: string,
+  params?: unknown[],
+) => Promise<T[]>;
+
 export async function sql<T = Record<string, unknown>>(
   text: string,
   params: unknown[] = [],
@@ -28,6 +33,41 @@ export async function sql<T = Record<string, unknown>>(
     throw error;
   });
   return (await (await cache.dbLocal).query<T>(text, params)).rows;
+}
+
+export async function withDatabaseTransaction<T>(fn: (query: SqlQueryFn) => Promise<T>): Promise<T> {
+  if (databaseUrl !== '') {
+    cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
+    const client = await cache.dbPool.connect();
+    try {
+      await client.query('begin');
+      const query: SqlQueryFn = async <R = Record<string, unknown>>(text: string, params: unknown[] = []) =>
+        (await client.query(text, params)).rows as R[];
+      const result = await fn(query);
+      await client.query('commit');
+      return result;
+    } catch (error) {
+      await client.query('rollback').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  const building =
+    process.env.npm_lifecycle_event === 'build' || process.env.NEXT_PHASE === 'phase-production-build';
+  if (published && !building) {
+    throw new Error('DATABASE_URL is not set: declare the database in cursor-app.json and publish again');
+  }
+  cache.dbLocal ??= startLocal().catch((error: unknown) => {
+    cache.dbLocal = undefined;
+    throw error;
+  });
+  const localDb = await cache.dbLocal;
+  return localDb.transaction(async (tx) => {
+    const query: SqlQueryFn = async <R = Record<string, unknown>>(text: string, params: unknown[] = []) =>
+      (await tx.query<R>(text, params)).rows;
+    return fn(query);
+  });
 }
 
 async function startLocal(): Promise<PGlite> {

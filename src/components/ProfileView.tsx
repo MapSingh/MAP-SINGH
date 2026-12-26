@@ -253,6 +253,11 @@ export function ProfileView({
                 · {t('pro.planExpires', { date: formatDate(billing.planExpiresAt) })}
               </span>
             )}
+            {billing.isPremium && !billing.planExpiresAt && billing.planSource === 'admin' && (
+              <span className="text-xs text-emerald-800">
+                · {lang === 'hi' ? 'एडमिन एक्सेस' : 'Admin access'}
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-600 tabular-nums">
             {billing.isPremium

@@ -19,6 +19,7 @@ import {
   type GlideTarget,
   type GlobeDestination,
 } from '../data/globeDestinations';
+import { ALL_QUESTIONS, NCERT_PYQ_QUESTIONS } from '../data/questions';
 import { REGION_BY_ID } from '../data/regions';
 import { useLanguage } from '../i18n/LanguageContext';
 import type { GlobeHoverInfo } from './EarthGlobe';
@@ -53,14 +54,54 @@ interface RegionExamBrief {
 function getRegionExamBrief(regionId: string): RegionExamBrief {
   const effectiveId = REGION_BY_ID[regionId] ? regionId : 'world';
   const regionMeta = REGION_BY_ID[effectiveId];
-  const unitEstimate = regionMeta?.unitCount ?? 40;
+  const matchSet =
+    effectiveId === 'india'
+      ? new Set(['india', 'union-territories'])
+      : effectiveId === 'world'
+        ? null
+        : new Set([effectiveId]);
+
+  let mapCount = 0;
+  let mcqCount = 0;
+  const topicCounts = new Map<string, number>();
+
+  for (const q of ALL_QUESTIONS) {
+    const matches = matchSet ? matchSet.has(q.regionId) : true;
+    if (!matches) continue;
+    if (q.mode === 'map') mapCount++;
+    else mcqCount++;
+    topicCounts.set(q.topic, (topicCounts.get(q.topic) ?? 0) + 1);
+  }
+
+  let pyqCount = 0;
+  for (const q of NCERT_PYQ_QUESTIONS) {
+    const matches = matchSet ? matchSet.has(q.regionId) : true;
+    if (matches) pyqCount++;
+  }
+
+  const topics = [...topicCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([t]) => t);
+
+  const isAtlasGenerated = mapCount === 0 && mcqCount === 0;
+  if (isAtlasGenerated) {
+    const unitEstimate = regionMeta?.unitCount ?? 40;
+    mapCount = unitEstimate;
+    mcqCount = unitEstimate;
+    pyqCount = NCERT_PYQ_QUESTIONS.filter((q) => q.regionId === 'world').length;
+  }
+
   return {
-    mapCount: unitEstimate,
-    mcqCount: unitEstimate,
-    pyqCount: effectiveId === 'india' || effectiveId === 'world' ? unitEstimate : Math.max(8, Math.round(unitEstimate / 2)),
-    topics: ['Map practice', 'NCERT / PYQ', 'Capitals & places', 'Exam revision'],
+    mapCount,
+    mcqCount,
+    pyqCount,
+    topics:
+      topics.length > 0
+        ? topics
+        : ['Countries & Capitals', 'Physical Relief', 'Rivers & Straits', 'World GK'],
     hasStateMaps: effectiveId === 'india',
-    isAtlasGenerated: true,
+    isAtlasGenerated,
   };
 }
 

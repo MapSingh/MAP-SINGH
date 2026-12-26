@@ -17,7 +17,6 @@ const PHRASE_ALIASES: Array<[RegExp, string]> = [
   [/पश्चिम\s*वाहिनी/g, ' westflowing '],
   [/\biron ore\b/gi, ' ironore '],
   [/लौह\s*अयस्क/g, ' ironore '],
-  [/\bwest flowing rivers\b/gi, ' westflowing river '],
 ];
 
 const TOKEN_ALIASES: Record<string, string> = {

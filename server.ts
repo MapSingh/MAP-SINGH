@@ -573,8 +573,24 @@ async function resolveStoredOrFreshQuestions(params: {
   const focus = params.studentPrompt || params.customFocus;
   const bankMap = banked.mapQuestions;
   const bankMcq = banked.mcqQuestions;
-  const missingMap = wantMap ? Math.max(0, params.count - bankMap.length) : 0;
-  const missingMcq = wantMcq ? Math.max(0, params.count - bankMcq.length) : 0;
+  const neededMapBeforeSeed = wantMap ? Math.max(0, params.count - bankMap.length) : 0;
+  const neededMcqBeforeSeed = wantMcq ? Math.max(0, params.count - bankMcq.length) : 0;
+  const rawSeedMap = neededMapBeforeSeed > 0 ? (params.seedMap ?? []).slice(0, neededMapBeforeSeed) : [];
+  const rawSeedMcq = neededMcqBeforeSeed > 0 ? (params.seedMcq ?? []).slice(0, neededMcqBeforeSeed) : [];
+  const seedNeedsHindi =
+    rawSeedMap.some((q) => !questionIsBankReady(q)) ||
+    rawSeedMcq.some((q) => !questionIsBankReady(q));
+  const filledSeed =
+    seedNeedsHindi && isAiConfigured()
+      ? await fillMissingHindi(rawSeedMap, rawSeedMcq)
+      : { mapQuestions: rawSeedMap, mcqQuestions: rawSeedMcq };
+  const readySeedMap = wantMap ? filledSeed.mapQuestions.filter(questionIsBankReady) : [];
+  const readySeedMcq = wantMcq ? filledSeed.mcqQuestions.filter(questionIsBankReady) : [];
+  const bankAndSeedMap = mergeBankQuestions(bankMap, readySeedMap, params.count);
+  const bankAndSeedMcq = mergeBankQuestions(bankMcq, readySeedMcq, params.count);
+
+  const missingMap = wantMap ? Math.max(0, params.count - bankAndSeedMap.length) : 0;
+  const missingMcq = wantMcq ? Math.max(0, params.count - bankAndSeedMcq.length) : 0;
   let generatedMap: MapQuestion[] = [];
   let generatedMcq: McqQuestion[] = [];
   if ((missingMap > 0 || missingMcq > 0) && isAiConfigured()) {
@@ -587,8 +603,8 @@ async function resolveStoredOrFreshQuestions(params: {
       examTrack: params.examTrack,
       excludePrompts: [
         ...(params.excludePrompts ?? []),
-        ...bankMap.map((q) => q.prompt),
-        ...bankMcq.map((q) => q.prompt),
+        ...bankAndSeedMap.map((q) => q.prompt),
+        ...bankAndSeedMcq.map((q) => q.prompt),
       ],
     });
     const filled = await fillMissingHindi(generated.mapQuestions, generated.mcqQuestions);
@@ -596,22 +612,24 @@ async function resolveStoredOrFreshQuestions(params: {
     generatedMcq = filled.mcqQuestions.filter(questionIsBankReady).slice(0, missingMcq);
   }
 
-  const mapQuestions = mergeBankQuestions(bankMap, generatedMap, params.count);
-  const mcqQuestions = mergeBankQuestions(bankMcq, generatedMcq, params.count);
+  const mapQuestions = mergeBankQuestions(bankAndSeedMap, generatedMap, params.count);
+  const mcqQuestions = mergeBankQuestions(bankAndSeedMcq, generatedMcq, params.count);
 
-  if (generatedMap.length > 0 || generatedMcq.length > 0) {
+  const existingBankIds = new Set([...bankMap, ...bankMcq].map((q) => q.id));
+  const newQuestionsToSave = [...mapQuestions, ...mcqQuestions].filter((q) => !existingBankIds.has(q.id));
+  if (newQuestionsToSave.length > 0) {
     await generatedQuestionStore.saveBankQuestions({
       regionId: params.regionId,
       focus,
       examTrack: params.examTrack,
-      questions: [...generatedMap, ...generatedMcq],
+      questions: newQuestionsToSave,
     });
   }
 
   return {
     mapQuestions,
     mcqQuestions,
-    reused: generatedMap.length === 0 && generatedMcq.length === 0 && (bankMap.length > 0 || bankMcq.length > 0),
+    reused: newQuestionsToSave.length === 0 && (bankMap.length > 0 || bankMcq.length > 0),
   };
 }
 
@@ -777,6 +795,7 @@ async function resolveCallerBilling(
   isPremium: boolean;
   planExpiresAt: string | null;
   planSource: 'razorpay' | 'admin' | null;
+  orderId: string | null;
   subjectKey: string;
   aiDailyLimit: number;
 }> {
@@ -788,17 +807,20 @@ async function resolveCallerBilling(
   let isPremium = false;
   let planExpiresAt: string | null = null;
   let planSource: 'razorpay' | 'admin' | null = null;
+  let orderId: string | null = null;
 
   if (user) {
     if (cfg.adminEmails.includes(user.email)) {
       isPremium = true;
       planSource = 'admin';
+      orderId = 'admin';
     } else {
       const activeSub = await billingStore.getActiveSubscription(user.uid);
       if (activeSub) {
         isPremium = true;
         planExpiresAt = activeSub.expiresAt;
         planSource = activeSub.source;
+        orderId = activeSub.orderId;
       } else {
         const entHeader = req.headers['x-entitlement-token'];
         const entToken = typeof entHeader === 'string' ? entHeader.trim() : null;
@@ -807,6 +829,7 @@ async function resolveCallerBilling(
           isPremium = true;
           planExpiresAt = verifiedEnt.expiresAt;
           planSource = 'razorpay';
+          orderId = verifiedEnt.orderId;
         }
       }
     }
@@ -814,7 +837,7 @@ async function resolveCallerBilling(
 
   const subjectKey = user ? `uid:${user.uid}` : `ip:${ip}`;
   const aiDailyLimit = isPremium ? cfg.premiumAiDailyLimit : cfg.freeAiDailyLimit;
-  return { user, isPremium, planExpiresAt, planSource, subjectKey, aiDailyLimit };
+  return { user, isPremium, planExpiresAt, planSource, orderId, subjectKey, aiDailyLimit };
 }
 
 async function resolveCallerOrReject(
@@ -873,7 +896,9 @@ async function startServer() {
   app.use(compression());
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'DENY');
+    if (isProd && process.env.ALLOW_IFRAME !== '1') {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
@@ -919,7 +944,7 @@ async function startServer() {
             {
               uid: caller.user.uid,
               expiresAt: caller.planExpiresAt,
-              orderId: (await billingStore.getActiveSubscription(caller.user.uid))?.orderId ?? 'admin',
+              orderId: caller.orderId ?? 'admin',
               iat: Date.now(),
             },
             cfg.entitlementSecret,
@@ -1150,8 +1175,9 @@ async function startServer() {
       cfg.entitlementSecret,
     );
 
+    let cloudSynced = false;
     try {
-      const wroteCloud = await writeCloudBillingSubscription({
+      cloudSynced = await writeCloudBillingSubscription({
         uid: sub.uid,
         planName: sub.planName,
         priceInr: sub.priceInr,
@@ -1160,21 +1186,17 @@ async function startServer() {
         expiresAt: sub.expiresAt,
         entitlementToken,
       });
-      if (!wroteCloud && isProd) {
-        res.status(502).json({ error: 'Payment was captured, but Pro could not be saved. Please retry verification.' });
-        return;
+      if (!cloudSynced) {
+        console.warn('[razorpay/verify] Cloud billing doc sync skipped or failed; returning verified server entitlement.');
       }
     } catch (err) {
       console.error('[razorpay/verify] Failed to write cloud billing doc:', err);
-      if (isProd) {
-        res.status(502).json({ error: 'Payment was captured, but Pro could not be saved. Please retry verification.' });
-        return;
-      }
     }
 
     const today = await billingStore.getAiUsageToday(`uid:${sub.uid}`);
     res.json({
       verified: true,
+      cloudSynced,
       isPremium: true,
       planName: sub.planName,
       priceInr: sub.priceInr,
@@ -1252,16 +1274,11 @@ async function startServer() {
               expiresAt: sub.expiresAt,
               entitlementToken,
             });
-            if (!wroteCloud && isProd) {
-              res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
-              return;
+            if (!wroteCloud) {
+              console.warn('[razorpay/webhook] Cloud billing doc sync skipped or failed after saving subscription.');
             }
           } catch (err) {
             console.error('[razorpay/webhook] Failed to write cloud billing doc:', err);
-            if (isProd) {
-              res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
-              return;
-            }
           }
         } else if (cfg.razorpayKeyId && cfg.razorpayKeySecret && /^order_[A-Za-z0-9]+$/.test(orderId)) {
           // Resilience across container restarts: look up order notes.uid from Razorpay
@@ -1304,16 +1321,11 @@ async function startServer() {
                     expiresAt: sub.expiresAt,
                     entitlementToken,
                   });
-                  if (!wroteCloud && isProd) {
-                    res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
-                    return;
+                  if (!wroteCloud) {
+                    console.warn('[razorpay/webhook] Cloud billing doc sync skipped or failed after saving subscription.');
                   }
                 } catch (err) {
                   console.error('[razorpay/webhook] Failed to write cloud billing doc:', err);
-                  if (isProd) {
-                    res.status(502).json({ error: 'Unable to persist Pro entitlement.' });
-                    return;
-                  }
                 }
               }
             }
@@ -1553,18 +1565,6 @@ async function startServer() {
       return;
     }
 
-    const previewPrompt =
-      typeof body.studentPrompt === 'string' && body.studentPrompt.trim().length >= 2
-        ? body.studentPrompt.trim().slice(0, 240)
-        : focus;
-    const previewExclude = Array.isArray(body.excludePrompts)
-      ? body.excludePrompts.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
-      : [];
-    const previewCountRaw = Number(body.count);
-    const previewCount = Number.isFinite(previewCountRaw) ? Math.max(4, Math.min(10, Math.round(previewCountRaw))) : 8;
-    const previewTrack = typeof body.examTrack === 'string' ? body.examTrack.trim() : 'all';
-    const previewMode: 'map' | 'mcq' | 'both' =
-      body.mode === 'map' || body.mode === 'mcq' ? body.mode : 'both';
     if (!isAiConfigured()) {
       res.status(503).json({
         error: 'The AI Coach service is not configured yet. Add OPENROUTER_API_KEY on the server.',
@@ -1907,6 +1907,16 @@ async function startServer() {
   app.get('/terms', sendLegalPage('terms.html'));
   app.get('/refund', sendLegalPage('refund.html'));
   app.get('/delete-account', sendLegalPage('delete-account.html'));
+
+  app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
+    const filePath = path.resolve(__dirname, isProd ? 'dist' : 'public', '.well-known', 'assetlinks.json');
+    if (fs.existsSync(filePath)) {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.type('application/json').sendFile(filePath);
+      return;
+    }
+    res.status(404).json({ error: 'assetlinks.json not found' });
+  });
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

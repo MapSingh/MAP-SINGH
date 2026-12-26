@@ -51,8 +51,23 @@ export function UpgradeModal({
 
   const priceLabel = formatInr(billing.priceInr);
 
-  const reasonTitle =
-    reason === 'map-limit'
+  const alreadyPro = billing.isPremium && !successMsg;
+
+  const formatExpiry = (iso: string) => {
+    try {
+      return new Intl.DateTimeFormat(lang === 'hi' ? 'hi-IN' : 'en-IN', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      }).format(new Date(iso));
+    } catch {
+      return iso.slice(0, 10);
+    }
+  };
+
+  const reasonTitle = alreadyPro
+    ? t('pro.activeLabel')
+    : reason === 'map-limit'
       ? t('pro.reasonMapTitle', { limit: billing.freeMapLimit })
       : reason === 'ai-limit'
         ? t('pro.reasonAiTitle', { limit: billing.freeAiDailyLimit })
@@ -60,8 +75,11 @@ export function UpgradeModal({
           ? t('pro.reasonAnalyticsTitle')
           : t('pro.title');
 
-  const reasonSubtitle =
-    reason === 'map-limit'
+  const reasonSubtitle = alreadyPro
+    ? lang === 'hi'
+      ? 'आपका MapSingh Pro प्लान सक्रिय है। सभी 45 मानचित्र, बढ़ी हुई AI कोच सीमा और विस्तृत एनालिटिक्स अनलॉक हैं।'
+      : 'Your MapSingh Pro plan is active. All 45 maps, expanded daily AI Coach prompts, and detailed analytics are unlocked.'
+    : reason === 'map-limit'
       ? blockedRegionName
         ? t('pro.reasonMapSubtitleNamed', {
             region: blockedRegionName,
@@ -119,8 +137,8 @@ export function UpgradeModal({
         {/* Top bar */}
         <div className="px-5 sm:px-6 pt-5 pb-4 border-b border-slate-200 bg-[#f9fbfd] flex items-start justify-between gap-4">
           <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800">
-              <Crown className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+            <div className={`inline-flex items-center gap-1.5 text-xs font-semibold ${alreadyPro ? 'text-emerald-800' : 'text-amber-800'}`}>
+              <Crown className={`w-3.5 h-3.5 ${alreadyPro ? 'text-emerald-700' : 'text-amber-600'}`} aria-hidden="true" />
               {t('pro.badge')}
             </div>
             <h2
@@ -145,30 +163,56 @@ export function UpgradeModal({
         </div>
 
         <div className="p-5 sm:p-6 space-y-5">
-          {/* Pricing Summary */}
-          <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <p className="text-sm font-semibold text-slate-900">{billing.planName}</p>
-              <p className="text-xs text-slate-600">
-                {lang === 'hi'
-                  ? `पूरे ${billing.durationDays} दिन का एक्सेस · मासिक प्लान`
-                  : `Full ${billing.durationDays}-day access · Monthly pass`}
-              </p>
+          {alreadyPro ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-sm font-semibold text-emerald-950">
+                  {billing.planSource === 'admin'
+                    ? lang === 'hi'
+                      ? 'एडमिन Pro एक्सेस'
+                      : 'Admin Pro Access'
+                    : billing.planName}
+                </p>
+                <p className="text-xs text-emerald-800">
+                  {billing.planExpiresAt
+                    ? t('pro.planExpires', { date: formatExpiry(billing.planExpiresAt) })
+                    : billing.planSource === 'admin'
+                      ? lang === 'hi'
+                        ? 'पूर्ण एडमिन एक्सेस · कोई समाप्ति तिथि नहीं'
+                        : 'Full admin access · No expiration'
+                      : t('pro.activeLabel')}
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-900 bg-white border border-emerald-200 rounded-md">
+                <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                {t('pro.activeLabel')}
+              </span>
             </div>
-            <div className="text-right">
-              <p className="font-mono text-2xl sm:text-3xl font-bold text-sky-900 tabular-nums">
-                {priceLabel}
-                <span className="text-xs font-sans font-medium text-slate-600">
-                  /{t('pro.perYear')}
-                </span>
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums">
-                {lang === 'hi'
-                  ? `लगभग ₹${(billing.priceInr / Math.max(1, billing.durationDays)).toFixed(1)}/दिन`
-                  : `~₹${(billing.priceInr / Math.max(1, billing.durationDays)).toFixed(1)}/day`}
-              </p>
+          ) : (
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-sm font-semibold text-slate-900">{billing.planName}</p>
+                <p className="text-xs text-slate-600">
+                  {lang === 'hi'
+                    ? `पूरे ${billing.durationDays} दिन का एक्सेस · मासिक प्लान`
+                    : `Full ${billing.durationDays}-day access · Monthly pass`}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="font-mono text-2xl sm:text-3xl font-bold text-sky-900 tabular-nums">
+                  {priceLabel}
+                  <span className="text-xs font-sans font-medium text-slate-600">
+                    /{t('pro.perYear')}
+                  </span>
+                </p>
+                <p className="text-[11px] text-slate-500 tabular-nums">
+                  {lang === 'hi'
+                    ? `लगभग ₹${(billing.priceInr / Math.max(1, billing.durationDays)).toFixed(1)}/दिन`
+                    : `~₹${(billing.priceInr / Math.max(1, billing.durationDays)).toFixed(1)}/day`}
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Feature Comparison */}
           <div className="rounded-xl border border-slate-200 overflow-hidden">
@@ -239,10 +283,15 @@ export function UpgradeModal({
           </div>
 
           <p className="text-[11px] text-slate-500 tabular-nums">
-            {t('pro.unlockedProgress', {
-              used: Math.min(practicedCount, billing.freeMapLimit),
-              limit: billing.freeMapLimit,
-            })}
+            {alreadyPro
+              ? `${t('pro.mapsUnlimitedStat')} · ${t('coach.quotaLeft', {
+                  remaining: billing.aiRemainingToday,
+                  limit: billing.aiDailyLimit,
+                })}`
+              : t('pro.unlockedProgress', {
+                  used: Math.min(practicedCount, billing.freeMapLimit),
+                  limit: billing.freeMapLimit,
+                })}
           </p>
 
           {error && (
@@ -258,7 +307,7 @@ export function UpgradeModal({
           )}
 
           {/* Gateway status & primary action */}
-          {successMsg ? (
+          {successMsg || alreadyPro ? (
             <button
               type="button"
               onClick={onClose}

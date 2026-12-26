@@ -341,3 +341,10 @@ test('computeDecrementedProfileTotals maintains Firestore invariants and resets 
   assert.equal(clamped.totalCorrect, 3);
   assert.equal(clamped.totalTimeSeconds, 0);
 });
+
+test('ADMIN_EMAILS trims, lowercases, and ignores invalid entries for admin Pro access', () => {
+  const cfg = getServerBillingConfig({
+    ADMIN_EMAILS: ' Owner@Example.com , invalid-entry , ,second.admin@example.org ',
+  });
+  assert.deepEqual(cfg.adminEmails, ['owner@example.com', 'second.admin@example.org']);
+});
