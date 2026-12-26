@@ -19,7 +19,7 @@ export const EN_MESSAGES = {
   'nav.openProfileAria': 'Open profile for {name}',
 
   // Landing Page
-  'landing.eyebrow': 'Interactive Study Atlas · Class 7–12 & UPSC',
+  'landing.eyebrow': 'MapSingh · Class 7–12 & UPSC',
   'landing.headlinePrefix': 'Practice geography on ',
   'landing.headlineHighlight': 'living maps.',
   'landing.description':
@@ -44,7 +44,7 @@ export const EN_MESSAGES = {
   'landing.briefClose': 'Close region brief',
   'landing.briefMapQuiz': 'Map Quiz',
   'landing.briefMcqQuiz': 'MCQ Quiz',
-  'landing.briefOpenAtlas': 'Open Atlas',
+  'landing.briefOpenAtlas': 'Open MapSingh',
   'landing.briefAllStates': 'All 28 States & 8 UTs',
   'landing.briefMapDrills': 'Map Drills',
   'landing.briefMcqDrills': 'MCQs',
@@ -52,7 +52,7 @@ export const EN_MESSAGES = {
   'landing.briefTopics': 'Key topics',
 
   // Regions Catalog / Home
-  'home.eyebrow': 'Interactive Atlas · 45 Maps',
+  'home.eyebrow': 'MapSingh · 45 Maps',
   'home.title': 'Choose a region to study',
   'home.subtitle':
     'Click any state, union territory, or continent to practice on interactive SVG maps, take MCQ drills, or explore district and country facts freely.',
@@ -74,7 +74,7 @@ export const EN_MESSAGES = {
   'home.bestScore': 'Best {accuracy}%',
   'home.mapQuizBtn': 'Map Quiz',
   'home.mcqQuizBtn': 'MCQ Quiz',
-  'home.exploreBtn': 'Explore Atlas',
+  'home.exploreBtn': 'Explore Map',
   'home.emptyTitle': 'No maps match your filter',
   'home.emptyBody': 'Try clearing the search query or switching to All Maps.',
   'home.loadingMap': 'Opening interactive map…',
@@ -354,7 +354,7 @@ export const HI_MESSAGES: Record<TranslationKey, string> = {
   'nav.openProfileAria': '{name} की प्रोफ़ाइल खोलें',
 
   // Landing Page
-  'landing.eyebrow': 'इंटरैक्टिव अध्ययन एटलस · कक्षा 7–12 और UPSC',
+  'landing.eyebrow': 'MapSingh · कक्षा 7–12 और UPSC',
   'landing.headlinePrefix': 'जीवंत मानचित्रों पर ',
   'landing.headlineHighlight': 'भूगोल का अभ्यास करें।',
   'landing.description':
@@ -379,7 +379,7 @@ export const HI_MESSAGES: Record<TranslationKey, string> = {
   'landing.briefClose': 'क्षेत्र विवरण बंद करें',
   'landing.briefMapQuiz': 'मैप क्विज़',
   'landing.briefMcqQuiz': 'MCQ क्विज़',
-  'landing.briefOpenAtlas': 'एटलस खोलें',
+  'landing.briefOpenAtlas': 'MapSingh खोलें',
   'landing.briefAllStates': 'सभी 28 राज्य और 8 केंद्र शासित प्रदेश',
   'landing.briefMapDrills': 'मैप अभ्यास',
   'landing.briefMcqDrills': 'MCQs',
@@ -387,7 +387,7 @@ export const HI_MESSAGES: Record<TranslationKey, string> = {
   'landing.briefTopics': 'मुख्य विषय',
 
   // Regions Catalog / Home
-  'home.eyebrow': 'इंटरैक्टिव एटलस · 45 मानचित्र',
+  'home.eyebrow': 'MapSingh · 45 मानचित्र',
   'home.title': 'अध्ययन के लिए एक क्षेत्र चुनें',
   'home.subtitle':
     'किसी भी राज्य, केंद्र शासित प्रदेश या महाद्वीप पर इंटरैक्टिव मैप क्विज़, MCQ अभ्यास करें या ज़िलों व देशों के तथ्य स्वतंत्र रूप से देखें।',
@@ -409,7 +409,7 @@ export const HI_MESSAGES: Record<TranslationKey, string> = {
   'home.bestScore': 'सर्वश्रेष्ठ {accuracy}%',
   'home.mapQuizBtn': 'मैप क्विज़',
   'home.mcqQuizBtn': 'MCQ क्विज़',
-  'home.exploreBtn': 'एटलस देखें',
+  'home.exploreBtn': 'मानचित्र देखें',
   'home.emptyTitle': 'कोई मानचित्र नहीं मिला',
   'home.emptyBody': 'खोज शब्द हटाकर या सभी मानचित्र चुनकर पुनः प्रयास करें।',
   'home.loadingMap': 'इंटरैक्टिव मानचित्र खुल रहा है…',

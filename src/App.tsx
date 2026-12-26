@@ -830,6 +830,9 @@ function QuizApp() {
           user={user}
           displayName={profile.displayName}
           authLoading={authLoading}
+          attemptTimestamps={attempts
+            .map((a) => Date.parse(a.completedAtIso))
+            .filter((ts) => Number.isFinite(ts))}
           onSignIn={openLoginModal}
           onEnterCatalog={() => handleNavigate('home')}
           onOpenPyq={() => openPyqWithTrack('all')}

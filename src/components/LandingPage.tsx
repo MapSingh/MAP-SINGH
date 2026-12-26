@@ -2,37 +2,37 @@ import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowRight,
-  BookOpen,
-  ChevronDown,
-  ChevronUp,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Globe2,
-  ListChecks,
-  Pause,
-  Play,
-  Sun,
-  X,
+  Map as MapIcon,
+  Sparkles,
 } from 'lucide-react';
 import {
-  formatCoordinates,
-  GLIDE_TARGETS,
-  type GlideTarget,
-  type GlobeDestination,
-} from '../data/globeDestinations';
-import { ALL_QUESTIONS, NCERT_PYQ_QUESTIONS } from '../data/questions';
-import { REGION_BY_ID } from '../data/regions';
+  UNIVERSE_STOP_ORDER,
+  UNIVERSE_STOPS,
+  type UniverseStopId,
+} from '../data/universeStops';
 import { useLanguage } from '../i18n/LanguageContext';
-import type { GlobeHoverInfo } from './EarthGlobe';
-
-const EarthGlobe = lazy(() => import('./EarthGlobe').then((mod) => ({ default: mod.EarthGlobe })));
+import type {
+  GalaxyAnchorPosition,
+  PlanetAnchorId,
+  PlanetAnchorPosition,
+} from './UniverseScene';
 import { LanguageToggle } from './LanguageToggle';
 import { PWAInstallButton } from './PWAInstallButton';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+
+const UniverseScene = lazy(() =>
+  import('./UniverseScene').then((mod) => ({ default: mod.UniverseScene })),
+);
 
 interface LandingPageProps {
   user: User | null;
   displayName: string;
   authLoading: boolean;
+  attemptTimestamps?: number[];
   onSignIn: () => void;
   onEnterCatalog: () => void;
   onOpenPyq: () => void;
@@ -42,73 +42,49 @@ interface LandingPageProps {
   onOpenQuizPicker: (regionId: string, mode: 'map' | 'mcq') => void;
 }
 
-interface RegionExamBrief {
-  mapCount: number;
-  mcqCount: number;
-  pyqCount: number;
-  topics: string[];
-  hasStateMaps: boolean;
-  isAtlasGenerated: boolean;
-}
+const GALAXY_META: Record<
+  'earth' | 'continents' | 'mastery',
+  { labelEn: string; labelHi: string; subEn: string; subHi: string }
+> = {
+  earth: {
+    labelEn: 'India & Earth',
+    labelHi: 'भारत और पृथ्वी',
+    subEn: '36 states · Rivers & passes',
+    subHi: '36 राज्य · नदियाँ और दर्रे',
+  },
+  continents: {
+    labelEn: 'World & AI Coach',
+    labelHi: 'विश्व और AI कोच',
+    subEn: '6 continents · Live tutor',
+    subHi: '6 महाद्वीप · लाइव ट्यूटर',
+  },
+  mastery: {
+    labelEn: 'Exam Orbit',
+    labelHi: 'परीक्षा कक्षा',
+    subEn: 'NCERT · PYQ streak',
+    subHi: 'NCERT · PYQ स्ट्रीक',
+  },
+};
 
-function getRegionExamBrief(regionId: string): RegionExamBrief {
-  const effectiveId = REGION_BY_ID[regionId] ? regionId : 'world';
-  const regionMeta = REGION_BY_ID[effectiveId];
-  const matchSet =
-    effectiveId === 'india'
-      ? new Set(['india', 'union-territories'])
-      : effectiveId === 'world'
-        ? null
-        : new Set([effectiveId]);
-
-  let mapCount = 0;
-  let mcqCount = 0;
-  const topicCounts = new Map<string, number>();
-
-  for (const q of ALL_QUESTIONS) {
-    const matches = matchSet ? matchSet.has(q.regionId) : true;
-    if (!matches) continue;
-    if (q.mode === 'map') mapCount++;
-    else mcqCount++;
-    topicCounts.set(q.topic, (topicCounts.get(q.topic) ?? 0) + 1);
-  }
-
-  let pyqCount = 0;
-  for (const q of NCERT_PYQ_QUESTIONS) {
-    const matches = matchSet ? matchSet.has(q.regionId) : true;
-    if (matches) pyqCount++;
-  }
-
-  const topics = [...topicCounts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 4)
-    .map(([t]) => t);
-
-  const isAtlasGenerated = mapCount === 0 && mcqCount === 0;
-  if (isAtlasGenerated) {
-    const unitEstimate = regionMeta?.unitCount ?? 40;
-    mapCount = unitEstimate;
-    mcqCount = unitEstimate;
-    pyqCount = NCERT_PYQ_QUESTIONS.filter((q) => q.regionId === 'world').length;
-  }
-
-  return {
-    mapCount,
-    mcqCount,
-    pyqCount,
-    topics:
-      topics.length > 0
-        ? topics
-        : ['Countries & Capitals', 'Physical Relief', 'Rivers & Straits', 'World GK'],
-    hasStateMaps: effectiveId === 'india',
-    isAtlasGenerated,
-  };
-}
+const PLANET_LABELS: Record<
+  PlanetAnchorId,
+  { en: string; hi: string; stop: UniverseStopId }
+> = {
+  'india-map': { en: 'India Map', hi: 'भारत मानचित्र', stop: 'earth' },
+  'states-map': { en: 'All 36 States', hi: 'सभी 36 राज्य', stop: 'earth' },
+  'rivers-passes': { en: 'Map Quiz', hi: 'मैप क्विज़', stop: 'earth' },
+  'moon-relief': { en: 'Physical Drill', hi: 'भौतिक अभ्यास', stop: 'earth' },
+  'world-map': { en: 'World Map', hi: 'विश्व मानचित्र', stop: 'continents' },
+  'ncert-bank': { en: 'NCERT Bank', hi: 'NCERT बैंक', stop: 'continents' },
+  'ai-coach': { en: 'AI Coach', hi: 'AI कोच', stop: 'continents' },
+  'pyq-tracker': { en: 'PYQ Practice', hi: 'PYQ अभ्यास', stop: 'mastery' },
+};
 
 export function LandingPage({
   user,
   displayName,
   authLoading,
+  attemptTimestamps,
   onSignIn,
   onEnterCatalog,
   onOpenPyq,
@@ -117,99 +93,175 @@ export function LandingPage({
   onLandRegion,
   onOpenQuizPicker,
 }: LandingPageProps) {
-  const { t, lang, formatRegionName } = useLanguage();
+  const { t, lang } = useLanguage();
   const { isInstallable, isInstalled, isIOS } = usePWAInstall();
   const compactMobileHeader = !isInstalled && (isInstallable || isIOS);
-  const [autoRotate, setAutoRotate] = useState(true);
-  const [showOverlays, setShowOverlays] = useState(false);
-  const [liveSun, setLiveSun] = useState(false);
-  const [dockOpen, setDockOpen] = useState(true);
-  const [hoverInfo, setHoverInfo] = useState<GlobeHoverInfo | null>(null);
-  const [flyingTo, setFlyingTo] = useState<GlobeDestination | null>(null);
-  const [selectedDest, setSelectedDest] = useState<GlobeDestination | null>(null);
-  const [activeGlide, setActiveGlide] = useState<{ target: GlideTarget; seq: number } | null>(null);
-  const [globeReady, setGlobeReady] = useState(false);
 
-  const selectedBrief = useMemo(() => {
-    if (!selectedDest) return null;
-    return getRegionExamBrief(selectedDest.regionId);
-  }, [selectedDest]);
+  const [activeStop, setActiveStop] = useState<UniverseStopId>('overview');
+  const [sceneReady, setSceneReady] = useState(false);
+  const [galaxyAnchors, setGalaxyAnchors] = useState<GalaxyAnchorPosition[]>([]);
+  const [planetAnchors, setPlanetAnchors] = useState<PlanetAnchorPosition[]>([]);
 
-  const handleSelectDestination = useCallback((dest: GlobeDestination) => {
-    setSelectedDest(dest);
+  const stopIndex = UNIVERSE_STOP_ORDER.indexOf(activeStop);
+  const currentMeta = useMemo(
+    () => UNIVERSE_STOPS.find((s) => s.id === activeStop) ?? UNIVERSE_STOPS[0],
+    [activeStop],
+  );
+
+  const handleSelectStop = useCallback((stopId: UniverseStopId) => {
+    setActiveStop(stopId);
   }, []);
 
-  const handleGlideClick = (target: GlideTarget) => {
-    setActiveGlide((prev) => ({ target, seq: (prev?.seq ?? 0) + 1 }));
-    setSelectedDest({
-      id: target.id === 'india' ? 'india' : target.id,
-      name: target.label,
-      regionId: target.regionId,
-      regionLabel: target.id === 'india' ? 'National Atlas' : target.label,
-      subtitle: target.subtitle,
-      isIndia: target.id === 'india',
-      lat: target.lat,
-      lon: target.lon,
-    });
+  const handlePrevStop = () => {
+    const prevIdx = (stopIndex - 1 + UNIVERSE_STOP_ORDER.length) % UNIVERSE_STOP_ORDER.length;
+    setActiveStop(UNIVERSE_STOP_ORDER[prevIdx]);
+  };
+
+  const handleNextStop = () => {
+    const nextIdx = (stopIndex + 1) % UNIVERSE_STOP_ORDER.length;
+    setActiveStop(UNIVERSE_STOP_ORDER[nextIdx]);
+  };
+
+  const handlePrimaryCta = () => {
+    if (activeStop === 'overview') {
+      setActiveStop('earth');
+    } else if (activeStop === 'earth') {
+      onLandRegion('india');
+    } else if (activeStop === 'continents') {
+      onLandRegion('world');
+    } else {
+      onOpenPyq();
+    }
+  };
+
+  const handlePlanetClick = (id: PlanetAnchorId) => {
+    switch (id) {
+      case 'india-map':
+        onLandRegion('india');
+        break;
+      case 'states-map':
+        onEnterCatalog();
+        break;
+      case 'rivers-passes':
+      case 'moon-relief':
+        onOpenQuizPicker('india', 'map');
+        break;
+      case 'world-map':
+        onLandRegion('world');
+        break;
+      case 'ncert-bank':
+      case 'pyq-tracker':
+        onOpenPyq();
+        break;
+      case 'ai-coach':
+        if (onOpenCoach) onOpenCoach();
+        else onEnterCatalog();
+        break;
+    }
   };
 
   return (
-    <div className="relative h-[100svh] min-h-[640px] w-full overflow-hidden bg-[#010309] text-slate-100 select-none">
-      {/* Full-viewport 3D Earth WebGL Canvas */}
+    <div className="relative h-[100svh] min-h-[640px] w-full overflow-hidden bg-[#010308] text-slate-100 select-none">
+      {/* Full-viewport 3D MapSingh Space Universe WebGL Canvas */}
       <div className="absolute inset-0 z-0">
-        <Suspense fallback={<div className="h-full w-full bg-[#010309]" aria-hidden="true" />}>
-          <EarthGlobe
-            autoRotate={autoRotate}
-            showOverlays={showOverlays}
-            liveSun={liveSun}
-            glideRequest={activeGlide}
-            selectedDestination={selectedDest}
-            onHoverChange={setHoverInfo}
-            onSelectDestination={handleSelectDestination}
-            onFlightChange={setFlyingTo}
-            onReady={() => setGlobeReady(true)}
+        <Suspense fallback={<div className="h-full w-full bg-[#010308]" aria-hidden="true" />}>
+          <UniverseScene
+            activeStop={activeStop}
+            attemptTimestamps={attemptTimestamps}
+            onSelectStop={handleSelectStop}
+            onAnchorsUpdate={setGalaxyAnchors}
+            onPlanetAnchorsUpdate={setPlanetAnchors}
+            onReady={() => setSceneReady(true)}
           />
         </Suspense>
       </div>
 
-      {/* Desktop left-edge scrim so study copy stays razor-clear without hiding Earth */}
+      {/* Floating 3D galaxy anchors (visible in overview mode on larger screens) */}
+      {activeStop === 'overview' &&
+        sceneReady &&
+        galaxyAnchors
+          .filter((a) => a.visible && !(a.x < 480 && a.y < 520))
+          .map((anchor) => {
+            const meta = GALAXY_META[anchor.id];
+            return (
+              <button
+                key={anchor.id}
+                type="button"
+                onClick={() => setActiveStop(anchor.id)}
+                style={{
+                  left: `${anchor.x}px`,
+                  top: `${anchor.y}px`,
+                  transform: 'translate(-50%, -100%)',
+                  backgroundColor: 'rgba(3, 8, 22, 0.82)',
+                }}
+                className="hidden md:flex fixed z-10 flex-col items-start px-3 py-1.5 rounded-lg border border-sky-300/35 text-left hover:border-sky-300/80 hover:bg-sky-950/80 transition-colors cursor-pointer shadow-[0_8px_24px_-8px_rgba(0,0,0,0.8)]"
+              >
+                <span className="font-display text-xs font-semibold text-white whitespace-nowrap flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-300 shrink-0" />
+                  {lang === 'hi' ? meta.labelHi : meta.labelEn}
+                </span>
+                <span className="text-[10px] text-sky-200/85 whitespace-nowrap">
+                  {lang === 'hi' ? meta.subHi : meta.subEn}
+                </span>
+              </button>
+            );
+          })}
+
+      {/* Floating 3D planet markers (visible when zoomed into a galaxy) */}
+      {activeStop !== 'overview' &&
+        sceneReady &&
+        planetAnchors
+          .filter((p) => p.visible && PLANET_LABELS[p.id].stop === activeStop)
+          .map((planet) => {
+            const info = PLANET_LABELS[planet.id];
+            return (
+              <button
+                key={planet.id}
+                type="button"
+                onClick={() => handlePlanetClick(planet.id)}
+                style={{
+                  left: `${planet.x}px`,
+                  top: `${planet.y}px`,
+                  transform: planet.below ? 'translate(-50%, 8px)' : 'translate(-50%, -115%)',
+                  backgroundColor: 'rgba(4, 10, 26, 0.84)',
+                }}
+                className="hidden sm:inline-flex fixed z-10 items-center gap-1.5 px-2.5 py-1 rounded-md border border-sky-300/45 text-[11px] font-medium text-sky-50 hover:border-white hover:bg-sky-600/80 transition-colors cursor-pointer whitespace-nowrap shadow-md"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-300 shrink-0" />
+                {lang === 'hi' ? info.hi : info.en}
+              </button>
+            );
+          })}
+
+      {/* Soft edge scrims so typography stays crisp without hiding galaxies */}
       <div
-        className="pointer-events-none hidden lg:block absolute inset-y-0 left-0 w-[50%] z-[1]"
+        className="pointer-events-none absolute inset-y-0 left-0 w-full lg:w-[48%] z-[1]"
         style={{
           background:
-            'linear-gradient(90deg, rgba(1,3,9,0.78) 0%, rgba(1,3,9,0.42) 56%, rgba(1,3,9,0) 100%)',
+            'linear-gradient(90deg, rgba(1,3,10,0.82) 0%, rgba(1,3,10,0.44) 55%, rgba(1,3,10,0) 100%)',
         }}
         aria-hidden="true"
       />
-      {/* Mobile vertical scrim so headline, stats, and hint stay crisp over bright sunlit continents */}
-      <div
-        className="pointer-events-none lg:hidden absolute inset-0 z-[1]"
-        style={{
-          background:
-            'linear-gradient(180deg, rgba(1,3,9,0.90) 0%, rgba(1,3,9,0.78) 54%, rgba(1,3,9,0.62) 66%, rgba(1,3,9,0.16) 85%, rgba(1,3,9,0.58) 100%)',
-        }}
-        aria-hidden="true"
-      />
-      {/* Subtle top-edge scrim so nav labels stay crisp when bright polar ice zooms behind the header */}
       <div
         className="pointer-events-none absolute inset-x-0 top-0 h-24 z-[1]"
         style={{
-          background: 'linear-gradient(180deg, rgba(1,3,9,0.76) 0%, rgba(1,3,9,0) 100%)',
+          background: 'linear-gradient(180deg, rgba(1,3,10,0.78) 0%, rgba(1,3,10,0) 100%)',
+        }}
+        aria-hidden="true"
+      />
+      <div
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-28 z-[1]"
+        style={{
+          background: 'linear-gradient(0deg, rgba(1,3,10,0.82) 0%, rgba(1,3,10,0) 100%)',
         }}
         aria-hidden="true"
       />
 
-      {/* Minimal 3-Zone Top Bar Contract (Dark Space Variant) */}
+      {/* Minimal 3-Zone Top Navigation Bar */}
       <header className="relative z-20 h-16 max-w-7xl mx-auto px-4 sm:px-8 flex items-center justify-between gap-3 sm:gap-8">
         <button
           type="button"
-          onClick={() => {
-            setSelectedDest(null);
-            setActiveGlide((prev) => ({
-              target: { ...GLIDE_TARGETS[0], distance: 4.72 },
-              seq: (prev?.seq ?? 0) + 1,
-            }));
-          }}
+          onClick={() => setActiveStop('overview')}
           className="font-display text-lg sm:text-xl font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0 cursor-pointer hover:text-sky-300 transition-colors"
         >
           MapSingh
@@ -276,94 +328,95 @@ export function LandingPage({
         </div>
       </header>
 
-      {/* Left-Anchored Study Hero Overlay (pointer-events-none so Earth stays fully draggable) */}
-      <div className="pointer-events-none relative z-10 max-w-7xl mx-auto px-5 sm:px-8 pt-6 sm:pt-12 lg:pt-16 flex flex-col justify-start">
+      {/* Left-Anchored Universe Hero Overlay */}
+      <div className="pointer-events-none relative z-10 max-w-7xl mx-auto px-5 sm:px-8 pt-6 sm:pt-12 lg:pt-16">
         <div className="max-w-lg space-y-4">
-          <p className="text-xs font-mono tracking-wide text-sky-300/95 tabular-nums">
-            <span className="sm:hidden">{t('landing.eyebrow')}</span>
-            <span className="hidden sm:inline">{t('landing.eyebrow')}</span>
+          <p className="inline-flex items-center gap-1.5 text-xs font-mono tracking-wide text-sky-300/95 tabular-nums">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{lang === 'hi' ? currentMeta.kickerHi : currentMeta.kickerEn}</span>
           </p>
 
           <h1
-            className="text-4xl sm:text-5xl lg:text-[54px] font-semibold tracking-tight text-slate-50 leading-[1.08]"
+            className="text-4xl sm:text-5xl lg:text-[52px] font-semibold tracking-tight text-slate-50 leading-[1.08]"
             style={{ textWrap: 'balance' }}
           >
-            {lang === 'hi' ? (
-              <>
-                {t('landing.headlinePrefix')}
-                <span className="text-sky-300">{t('landing.headlineHighlight')}</span>
-              </>
-            ) : (
-              'Master Geography. Ace Every Map Exam.'
-            )}
+            {lang === 'hi' ? currentMeta.titleHi : currentMeta.titleEn}
           </h1>
 
           <p className="text-sm sm:text-base text-slate-300/95 leading-relaxed max-w-md">
-            {t('landing.description')}
+            {lang === 'hi' ? currentMeta.subtitleHi : currentMeta.subtitleEn}
           </p>
 
           <div className="pointer-events-auto flex flex-wrap items-center gap-3 pt-1.5">
             <button
               type="button"
-              onClick={() => onLandRegion('india')}
+              onClick={handlePrimaryCta}
               className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-sky-600 rounded-lg hover:bg-sky-500 transition-colors cursor-pointer whitespace-nowrap shadow-[0_8px_24px_-8px_rgba(2,132,199,0.65)]"
             >
-              <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
-              {lang === 'hi' ? 'भारत अध्ययन शुरू करें' : 'Start Studying India'}
+              {activeStop === 'overview' ? (
+                <Compass className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : activeStop === 'continents' ? (
+                <Globe2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <MapIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+              )}
+              {lang === 'hi' ? currentMeta.ctaLabelHi : currentMeta.ctaLabelEn}
             </button>
             <button
               type="button"
-              onClick={onOpenPyq}
+              onClick={onEnterCatalog}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-slate-100 rounded-lg border border-slate-500/45 hover:bg-slate-800/75 transition-colors cursor-pointer whitespace-nowrap"
               style={{ backgroundColor: 'rgba(4, 9, 20, 0.78)' }}
             >
-              {t('landing.ctaPyq')}
+              {lang === 'hi' ? 'सभी 45 मानचित्र' : 'Explore All 45 Maps'}
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </button>
           </div>
 
-          {/* Unboxed Study Coverage Strip — hidden behind open mobile briefing card for clean layout */}
-          <div
-            className={`${selectedDest ? 'hidden sm:grid' : 'grid'} pt-4 mt-2 border-t border-slate-700/60 max-w-lg grid-cols-2 sm:grid-cols-[1.35fr_1.1fr_0.95fr_0.85fr] gap-x-4 gap-y-3`}
-          >
+          <div className="pt-4 mt-2 border-t border-slate-700/60 max-w-lg grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-3">
             <div>
               <p className="font-mono text-lg font-semibold text-sky-300 tabular-nums whitespace-nowrap">
-                {lang === 'hi' ? 'कक्षा 7–12' : 'Class 7–12'}
+                {lang === 'hi' ? '1 लाख+' : '1 Lakh+'}
               </p>
-              <p className="text-[11px] text-slate-200/95 sm:text-slate-300/85 sm:whitespace-nowrap">
-                {lang === 'hi' ? 'और प्रतियोगी परीक्षा अभ्यास' : 'And competitive exam practice'}
+              <p className="text-[11px] text-slate-300/90">
+                {lang === 'hi' ? 'छात्र उपयोग में' : 'Students using'}
               </p>
             </div>
             <div>
               <p className="font-mono text-lg font-semibold text-white whitespace-nowrap">
                 NCERT
               </p>
-              <p className="text-[11px] text-slate-200/95 sm:text-slate-300/85">
-                {lang === 'hi' ? 'और PYQ अभ्यास' : 'And PYQ practice'}
+              <p className="text-[11px] text-slate-300/90">
+                {lang === 'hi' ? 'और PYQ अभ्यास' : 'And PYQ bank'}
               </p>
             </div>
             <div>
               <p className="font-mono text-lg font-semibold text-white tabular-nums">45</p>
-              <p className="text-[11px] text-slate-200/95 sm:text-slate-300/85">
+              <p className="text-[11px] text-slate-300/90">
                 {lang === 'hi' ? 'इंटरैक्टिव मानचित्र' : 'Interactive Maps'}
               </p>
             </div>
             <div>
               <p className="font-mono text-lg font-semibold text-white tabular-nums">36</p>
-              <p className="text-[11px] text-slate-200/95 sm:text-slate-300/85">
-                {lang === 'hi' ? 'राज्य अध्ययन डोज़ियर' : 'State Dossiers'}
+              <p className="text-[11px] text-slate-300/90">
+                {lang === 'hi' ? 'राज्य डोज़ियर' : 'State Dossiers'}
               </p>
             </div>
           </div>
 
-          <p
-            className={`${selectedDest ? 'hidden sm:flex' : 'flex'} text-xs text-slate-200/90 sm:text-slate-400 items-center gap-2 pt-0.5`}
-          >
+          <p className="flex text-xs text-slate-400 items-center gap-2 pt-0.5">
             <Compass className="w-3.5 h-3.5 text-sky-300/80 shrink-0" aria-hidden="true" />
             <span>
-              {globeReady ? t('landing.globeHint') : t('landing.globeLoading')}
+              {sceneReady
+                ? lang === 'hi'
+                  ? 'घुमाने के लिए ड्रैग करें · ज़ूम के लिए स्क्रॉल करें · किसी भी आकाशगंगा या ग्रह पर क्लिक करें'
+                  : 'Drag to orbit · Scroll to zoom · Click any galaxy or planet to explore'
+                : lang === 'hi'
+                  ? '3D MapSingh यूनिवर्स लोड हो रहा है…'
+                  : 'Loading 3D MapSingh Universe…'}
             </span>
           </p>
+
           <p className="pointer-events-auto flex flex-wrap items-center gap-3 text-xs text-slate-300/90 pt-1">
             <a href="/privacy" className="hover:text-white underline underline-offset-2">
               {lang === 'hi' ? 'गोपनीयता' : 'Privacy'}
@@ -381,266 +434,60 @@ export function LandingPage({
         </div>
       </div>
 
-      {/* Live Hover Country / Ocean Tooltip (follows cursor, zero backdrop-blur over WebGL) */}
-      {hoverInfo && !flyingTo && !selectedDest && (
-        <div
-          className="pointer-events-none fixed z-30 rounded-lg border border-sky-300/35 px-3 py-2 text-slate-100 shadow-[0_14px_30px_-8px_rgba(0,0,0,0.65)]"
-          style={{
-            left: Math.min(window.innerWidth - 245, Math.max(12, hoverInfo.screenX + 18)),
-            top: Math.max(72, hoverInfo.screenY - 22),
-            backgroundColor: 'rgba(4, 9, 22, 0.90)',
-          }}
-        >
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="font-display text-sm font-semibold text-white whitespace-nowrap">
-              {hoverInfo.destination.name}
-            </span>
-            <span className="font-mono text-[10px] text-sky-300 tabular-nums whitespace-nowrap">
-              {formatCoordinates(hoverInfo.destination.lat, hoverInfo.destination.lon)}
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-300 mt-0.5 whitespace-nowrap">
-            {hoverInfo.destination.regionLabel} · Click for exam brief
-          </p>
-        </div>
-      )}
-
-      {/* Smooth Focus Banner while flying without an open briefing card */}
-      {flyingTo && !selectedDest && (
-        <div className="pointer-events-none fixed inset-x-0 top-24 z-30 flex justify-center px-4">
-          <div
-            className="rounded-lg border border-sky-400/45 px-5 py-3 text-center shadow-[0_18px_40px_-10px_rgba(0,0,0,0.75)]"
-            style={{ backgroundColor: 'rgba(4, 9, 22, 0.90)' }}
-          >
-            <p className="text-xs font-mono text-sky-300 tabular-nums">
-              {formatCoordinates(flyingTo.lat, flyingTo.lon)}
-            </p>
-            <p className="font-display text-lg font-semibold text-white mt-0.5">
-              Focusing on {flyingTo.name}…
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Compact overlay key when Tropics/IST/Currents layer is enabled */}
-      {showOverlays && (
-        <div
-          className="pointer-events-none fixed left-5 sm:left-8 bottom-24 z-20 hidden md:flex items-center gap-4 px-3.5 py-2 rounded-lg border border-slate-600/50 text-[11px] text-slate-200"
-          style={{ backgroundColor: 'rgba(4, 9, 22, 0.84)' }}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-sky-400 inline-block" /> Equator
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-amber-400 inline-block" /> Tropics (23.4°N/S)
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-emerald-400 inline-block" /> IST 82.5°E
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-sky-300 inline-block" /> Monsoon &amp; Currents
-          </span>
-        </div>
-      )}
-
-      {/* Compact Exam Briefing Card when a user clicks any place on the globe */}
-      {selectedDest && selectedBrief && (
-        <aside
-          aria-label={`${selectedDest.name} exam preparation brief`}
-          className="fixed right-4 sm:right-8 bottom-20 sm:bottom-24 z-30 w-[calc(100vw-2rem)] sm:w-[348px] max-h-[58vh] overflow-y-auto rounded-xl border border-sky-300/35 p-4 sm:p-5 text-slate-100 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]"
-          style={{ backgroundColor: 'rgba(4, 9, 22, 0.92)' }}
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-[11px] font-mono text-sky-300/95 tabular-nums tracking-wide">
-                {formatCoordinates(selectedDest.lat, selectedDest.lon)} · {selectedDest.regionLabel}
-              </p>
-              <h2 className="font-display text-2xl font-semibold text-white leading-tight mt-1 truncate">
-                {selectedDest.name}
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSelectedDest(null)}
-              aria-label="Close exam brief and resume spinning"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0"
-            >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-
-          <p className="text-xs text-slate-300 leading-relaxed mt-2">
-            Exam Prep Ready — <span className="text-slate-100 font-medium">CBSE 7–12 · UPSC Prelims · SSC · NDA/CDS</span>
-          </p>
-
-          <div className="grid grid-cols-3 gap-2 mt-3.5 pt-3.5 border-t border-slate-700/70">
-            <div>
-              <p className="font-mono text-sm font-semibold text-white whitespace-nowrap">
-                {selectedBrief.isAtlasGenerated ? 'Live Map' : 'Map Quiz'}
-              </p>
-              <p className="text-[11px] text-slate-400">Interactive</p>
-            </div>
-            <div>
-              <p className="font-mono text-sm font-semibold text-white whitespace-nowrap">All</p>
-              <p className="text-[11px] text-slate-400">MCQs Covered</p>
-            </div>
-            <div>
-              <p className="font-mono text-sm font-semibold text-sky-300 whitespace-nowrap">Full</p>
-              <p className="text-[11px] text-slate-400">NCERT &amp; PYQ</p>
-            </div>
-          </div>
-
-          {selectedBrief.topics.length > 0 && (
-            <p className="text-[11px] text-slate-300/90 mt-3 leading-relaxed">
-              <span className="text-slate-400">Topics: </span>
-              {selectedBrief.topics.join(' · ')}
-            </p>
-          )}
-
-          <div className="flex flex-col gap-2 mt-4">
-              <button
-                type="button"
-                onClick={() => onLandRegion(selectedDest.regionId)}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-sky-600 rounded-lg hover:bg-sky-500 transition-colors cursor-pointer"
-              >
-                <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
-                {selectedBrief.hasStateMaps
-                  ? lang === 'hi'
-                    ? 'भारत एटलस अध्ययन (36 डोज़ियर)'
-                    : 'Study India Atlas (36 Dossiers)'
-                  : `${t('landing.briefOpenAtlas')} · ${formatRegionName(selectedDest.regionId, selectedDest.regionLabel)}`}
-              </button>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenQuizPicker(selectedDest.regionId, 'map')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-100 rounded-lg border border-slate-600/80 hover:bg-slate-800/80 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <ListChecks className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  {t('landing.briefMapQuiz')} &amp; MCQ
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenPyq}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-300 rounded-lg border border-sky-400/35 hover:bg-sky-500/15 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  {t('nav.pyqFull')}
-                  <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          </aside>
-      )}
-
-      {/* Collapsible Bottom Control Dock (Zero viewport occlusion on left/right flanks) */}
-      <div className="fixed bottom-4 sm:bottom-5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[94vw]">
+      {/* Bottom Galaxy Tour Navigation Dock */}
+      <nav
+        aria-label="Universe tour stops"
+        className="fixed bottom-4 sm:bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border border-slate-500/35 shadow-[0_18px_42px_-12px_rgba(0,0,0,0.8)] max-w-[94vw] overflow-x-auto"
+        style={{ backgroundColor: 'rgba(5, 11, 24, 0.88)' }}
+      >
         <button
           type="button"
-          onClick={() => setDockOpen((open) => !open)}
-          aria-expanded={dockOpen}
-          className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium text-slate-300 hover:text-white border border-b-0 border-slate-500/35 rounded-t-lg cursor-pointer transition-colors"
-          style={{ backgroundColor: 'rgba(5, 11, 24, 0.84)' }}
+          onClick={handlePrevStop}
+          aria-label="Previous galaxy"
+          className="inline-flex items-center justify-center h-8 w-8 text-slate-300 hover:text-white hover:bg-slate-800/80 rounded-lg cursor-pointer shrink-0 transition-colors"
         >
-          {dockOpen ? (
-            <>
-              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-              {t('landing.hideDock')}
-            </>
-          ) : (
-            <>
-              <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-              {t('landing.showDock')}
-            </>
-          )}
+          <ChevronLeft className="w-4 h-4" aria-hidden="true" />
         </button>
 
-        {dockOpen && (
-          <div className="relative max-w-[94vw] rounded-xl border border-slate-500/35 shadow-[0_18px_42px_-12px_rgba(0,0,0,0.78)] overflow-hidden">
-          <div
-            className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-2 overflow-x-auto max-w-[94vw]"
-            style={{ backgroundColor: 'rgba(5, 11, 24, 0.88)' }}
-          >
+        {UNIVERSE_STOPS.map((stop) => {
+          const isActive = stop.id === activeStop;
+          return (
             <button
+              key={stop.id}
               type="button"
-              onClick={() => setAutoRotate((prev) => !prev)}
-              aria-label={autoRotate ? t('landing.pause') : t('landing.play')}
-              className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-slate-800/80 rounded-lg cursor-pointer shrink-0 transition-colors"
-            >
-              {autoRotate ? (
-                <Pause className="w-3.5 h-3.5" aria-hidden="true" />
-              ) : (
-                <Play className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-              <span className="hidden sm:inline">{autoRotate ? (lang === 'hi' ? 'रोकें' : 'Pause') : (lang === 'hi' ? 'घुमाएँ' : 'Spin')}</span>
-            </button>
-
-            <span className="w-px h-5 bg-slate-700/70 mx-0.5 shrink-0" aria-hidden="true" />
-
-            {GLIDE_TARGETS.map((target) => (
-              <button
-                key={target.id}
-                type="button"
-                onClick={() => handleGlideClick(target)}
-                onDoubleClick={() => onLandRegion(target.regionId)}
-                className="h-8 px-2.5 sm:px-3 text-xs font-medium text-slate-200 hover:text-white hover:bg-sky-600/30 rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                title={`Rotate globe to ${target.label} · Double-click to study`}
-              >
-                {formatRegionName(target.regionId, target.label)}
-              </button>
-            ))}
-
-            <span className="w-px h-5 bg-slate-700/70 mx-0.5 shrink-0" aria-hidden="true" />
-
-            <button
-              type="button"
-              onClick={() => setShowOverlays((prev) => !prev)}
-              aria-pressed={showOverlays}
-              title="Toggle Equator, Tropics, IST 82.5°E & ocean currents"
-              className={`inline-flex items-center justify-center gap-1 h-8 px-2.5 text-xs font-medium rounded-lg cursor-pointer shrink-0 transition-colors whitespace-nowrap ${
-                showOverlays
-                  ? 'bg-sky-500/25 text-sky-200 border border-sky-400/45'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+              onClick={() => setActiveStop(stop.id)}
+              aria-current={isActive ? 'step' : undefined}
+              className={`h-8 px-2.5 sm:px-3 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                isActive
+                  ? 'bg-sky-600/35 text-sky-100 border border-sky-400/50'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
               }`}
             >
-              <Globe2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">{lang === 'hi' ? 'रेखाएँ' : 'Lines'}</span>
+              {lang === 'hi' ? stop.labelHi : stop.labelEn}
             </button>
+          );
+        })}
 
-            <button
-              type="button"
-              onClick={() => setLiveSun((prev) => !prev)}
-              aria-pressed={liveSun}
-              title="Switch between studio sunlight and live UTC day/night terminator"
-              className={`inline-flex items-center justify-center gap-1 h-8 px-2.5 text-xs font-medium rounded-lg cursor-pointer shrink-0 transition-colors whitespace-nowrap ${
-                liveSun
-                  ? 'bg-amber-500/25 text-amber-200 border border-amber-400/45'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-              }`}
-            >
-              <Sun className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">{liveSun ? t('landing.sunLive') : t('landing.sunStudio')}</span>
-            </button>
+        <button
+          type="button"
+          onClick={handleNextStop}
+          aria-label="Next galaxy"
+          className="inline-flex items-center justify-center h-8 w-8 text-slate-300 hover:text-white hover:bg-slate-800/80 rounded-lg cursor-pointer shrink-0 transition-colors"
+        >
+          <ChevronRight className="w-4 h-4" aria-hidden="true" />
+        </button>
 
-            <span className="hidden md:block w-px h-5 bg-slate-700/70 mx-0.5 shrink-0" aria-hidden="true" />
+        <span className="hidden md:block w-px h-5 bg-slate-700/70 mx-0.5 shrink-0" aria-hidden="true" />
 
-            <button
-              type="button"
-              onClick={() => onLandRegion('world')}
-              className="hidden md:inline-flex items-center gap-1 h-8 px-3 text-xs font-medium text-sky-300 hover:text-white hover:bg-sky-600/30 rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-            >
-              {lang === 'hi' ? 'विश्व मानचित्र' : 'World Map'}
-              <ArrowRight className="w-3 h-3" aria-hidden="true" />
-            </button>
-          </div>
-          <div
-            className="pointer-events-none sm:hidden absolute inset-y-0 right-0 w-8"
-            style={{ background: 'linear-gradient(90deg, rgba(5,11,24,0) 0%, rgba(5,11,24,0.94) 100%)' }}
-            aria-hidden="true"
-          />
-          </div>
-        )}
-      </div>
+        <button
+          type="button"
+          onClick={() => onLandRegion('india')}
+          className="hidden md:inline-flex items-center gap-1 h-8 px-3 text-xs font-medium text-sky-300 hover:text-white hover:bg-sky-600/30 rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+        >
+          {lang === 'hi' ? 'भारत मानचित्र' : 'India Map'}
+          <ArrowRight className="w-3 h-3" aria-hidden="true" />
+        </button>
+      </nav>
     </div>
   );
 }
-
