@@ -1,15 +1,42 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { applicationDefault, cert, getApps, initializeApp, type App } from 'firebase-admin/app';
+import { getAuth, type Auth } from 'firebase-admin/auth';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
+let cachedApp: App | null | undefined;
 let cachedDb: Firestore | null | undefined;
+let cachedAuth: Auth | null | undefined;
+
+function parseServiceAccountString(input: string): Record<string, unknown> | null {
+  let text = input.trim();
+  if (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  if (!text) return null;
+  if (!text.startsWith('{')) {
+    try {
+      const decoded = Buffer.from(text, 'base64').toString('utf8').trim();
+      if (decoded.startsWith('{')) text = decoded;
+    } catch {
+      // fall through to JSON.parse error handling
+    }
+  }
+  const parsed = JSON.parse(text) as Record<string, unknown>;
+  if (typeof parsed.private_key === 'string' && parsed.private_key.includes('\\n')) {
+    parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+  }
+  return parsed;
+}
 
 function readServiceAccount(): Record<string, unknown> | null {
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT?.trim();
   if (raw) {
     try {
-      return JSON.parse(raw) as Record<string, unknown>;
+      return parseServiceAccountString(raw);
     } catch {
       console.error('[firebase-admin] FIREBASE_SERVICE_ACCOUNT is not valid JSON.');
       return null;
@@ -18,7 +45,7 @@ function readServiceAccount(): Record<string, unknown> | null {
   const credPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
   if (credPath && fs.existsSync(credPath)) {
     try {
-      return JSON.parse(fs.readFileSync(credPath, 'utf8')) as Record<string, unknown>;
+      return parseServiceAccountString(fs.readFileSync(credPath, 'utf8'));
     } catch {
       console.error('[firebase-admin] GOOGLE_APPLICATION_CREDENTIALS could not be read.');
       return null;
@@ -39,32 +66,65 @@ function readDatabaseId(): string | undefined {
   }
 }
 
+export function getAdminApp(): App | null {
+  if (cachedApp !== undefined) return cachedApp;
+  try {
+    if (getApps().length > 0) {
+      cachedApp = getApps()[0]!;
+      return cachedApp;
+    }
+    const serviceAccount = readServiceAccount();
+    if (serviceAccount) {
+      cachedApp = initializeApp({
+        credential: cert(serviceAccount as Parameters<typeof cert>[0]),
+        projectId: typeof serviceAccount.project_id === 'string' ? serviceAccount.project_id : undefined,
+      });
+      return cachedApp;
+    }
+    if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+      cachedApp = initializeApp({ credential: applicationDefault() });
+      return cachedApp;
+    }
+    cachedApp = null;
+    return null;
+  } catch (err) {
+    console.error('[firebase-admin] Failed to initialize:', err instanceof Error ? err.message : err);
+    cachedApp = null;
+    return null;
+  }
+}
+
 export function getAdminFirestore(): Firestore | null {
   if (cachedDb !== undefined) return cachedDb;
+  const app = getAdminApp();
+  if (!app) {
+    cachedDb = null;
+    return null;
+  }
   try {
-    let app: App;
-    if (getApps().length > 0) {
-      app = getApps()[0]!;
-    } else {
-      const serviceAccount = readServiceAccount();
-      if (serviceAccount) {
-        app = initializeApp({
-          credential: cert(serviceAccount as Parameters<typeof cert>[0]),
-          projectId: typeof serviceAccount.project_id === 'string' ? serviceAccount.project_id : undefined,
-        });
-      } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-        app = initializeApp({ credential: applicationDefault() });
-      } else {
-        cachedDb = null;
-        return null;
-      }
-    }
     const databaseId = readDatabaseId();
     cachedDb = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
     return cachedDb;
   } catch (err) {
-    console.error('[firebase-admin] Failed to initialize:', err instanceof Error ? err.message : err);
+    console.error('[firebase-admin] Failed to initialize Firestore:', err instanceof Error ? err.message : err);
     cachedDb = null;
+    return null;
+  }
+}
+
+export function getAdminAuth(): Auth | null {
+  if (cachedAuth !== undefined) return cachedAuth;
+  const app = getAdminApp();
+  if (!app) {
+    cachedAuth = null;
+    return null;
+  }
+  try {
+    cachedAuth = getAuth(app);
+    return cachedAuth;
+  } catch (err) {
+    console.error('[firebase-admin] Failed to initialize Auth:', err instanceof Error ? err.message : err);
+    cachedAuth = null;
     return null;
   }
 }

@@ -21,6 +21,7 @@ import {
 import {
   BillingStore,
   getServerBillingConfig,
+  isEligibleStudent,
   signEntitlementToken,
   toPublicBillingConfig,
   verifyEntitlementToken,
@@ -347,4 +348,27 @@ test('ADMIN_EMAILS trims, lowercases, and ignores invalid entries for admin Pro 
     ADMIN_EMAILS: ' Owner@Example.com , invalid-entry , ,second.admin@example.org ',
   });
   assert.deepEqual(cfg.adminEmails, ['owner@example.com', 'second.admin@example.org']);
+});
+
+test('isEligibleStudent accepts verified Google and Email OTP custom-token users only', () => {
+  assert.equal(
+    isEligibleStudent({ uid: 'u1', email: 'a@example.com', emailVerified: true, signInProvider: 'google.com' }),
+    true,
+  );
+  assert.equal(
+    isEligibleStudent({ uid: 'u2', email: 'b@example.com', emailVerified: true, signInProvider: 'custom' }),
+    true,
+  );
+  assert.equal(
+    isEligibleStudent({ uid: 'u3', email: 'c@example.com', emailVerified: false, signInProvider: 'custom' }),
+    false,
+  );
+  assert.equal(
+    isEligibleStudent({ uid: 'u4', email: '', emailVerified: true, signInProvider: 'custom' }),
+    false,
+  );
+  assert.equal(
+    isEligibleStudent({ uid: 'u5', email: 'd@example.com', emailVerified: true, signInProvider: 'anonymous' }),
+    false,
+  );
 });

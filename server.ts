@@ -32,7 +32,22 @@ import {
   type ServerBillingConfig,
   type VerifiedFirebaseUser,
 } from './src/utils/serverBilling';
-import { getAdminFirestore, writeCloudBillingSubscription } from './src/utils/firebaseAdmin';
+import { getAdminAuth, getAdminFirestore, writeCloudBillingSubscription } from './src/utils/firebaseAdmin';
+import {
+  BrevoDeliveryError,
+  EmailOtpStore,
+  MemoryOtpStorage,
+  OTP_RESEND_COOLDOWN_MS,
+  OTP_TTL_MS,
+  generateOtpCode,
+  getBrevoConfig,
+  isValidOtpCode,
+  normalizeEmail,
+  sendBrevoOtpEmail,
+  toPublicEmailOtpConfig,
+  type OtpChallengeRecord,
+  type OtpChallengeStorage,
+} from './src/utils/emailOtp';
 import { buildQuestionCacheKey } from './src/utils/questionTranslation';
 import { generateJsonWithRetry, getAiProvider, isAiConfigured } from './src/utils/aiClient';
 import { GeneratedQuestionStore } from './src/utils/generatedQuestionStore';
@@ -754,6 +769,54 @@ function sendAiError(res: Response, err: unknown, label: string) {
 const billingStore = new BillingStore();
 const generatedQuestionStore = new GeneratedQuestionStore();
 
+const fallbackOtpStorage = new MemoryOtpStorage();
+const hybridOtpStorage: OtpChallengeStorage = {
+  async get(emailHash: string): Promise<OtpChallengeRecord | null> {
+    const db = getAdminFirestore();
+    if (!db) return fallbackOtpStorage.get(emailHash);
+    const snap = await db.doc(`serverEmailOtps/${emailHash}`).get();
+    if (!snap.exists) return null;
+    const data = snap.data() as Partial<OtpChallengeRecord> | undefined;
+    if (!data || typeof data.salt !== 'string') return null;
+    return {
+      emailHash,
+      codeHash: typeof data.codeHash === 'string' ? data.codeHash : '',
+      salt: data.salt,
+      expiresAtMs: typeof data.expiresAtMs === 'number' ? data.expiresAtMs : 0,
+      attempts: typeof data.attempts === 'number' ? data.attempts : 0,
+      lastSentAtMs: typeof data.lastSentAtMs === 'number' ? data.lastSentAtMs : 0,
+      sendTimestamps: Array.isArray(data.sendTimestamps)
+        ? data.sendTimestamps.filter((t): t is number => typeof t === 'number')
+        : [],
+    };
+  },
+  async set(emailHash: string, record: OtpChallengeRecord): Promise<void> {
+    const db = getAdminFirestore();
+    if (!db) {
+      await fallbackOtpStorage.set(emailHash, record);
+      return;
+    }
+    await db.doc(`serverEmailOtps/${emailHash}`).set({
+      emailHash: record.emailHash,
+      codeHash: record.codeHash,
+      salt: record.salt,
+      expiresAtMs: record.expiresAtMs,
+      attempts: record.attempts,
+      lastSentAtMs: record.lastSentAtMs,
+      sendTimestamps: record.sendTimestamps,
+    });
+  },
+  async delete(emailHash: string): Promise<void> {
+    const db = getAdminFirestore();
+    if (!db) {
+      await fallbackOtpStorage.delete(emailHash);
+      return;
+    }
+    await db.doc(`serverEmailOtps/${emailHash}`).delete();
+  },
+};
+const emailOtpStore = new EmailOtpStore(hybridOtpStorage);
+
 function readFirebasePublicApiKey(): string | null {
   try {
     const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
@@ -873,52 +936,270 @@ async function fetchCapturedRazorpayPayment(
   return { orderId: data.order_id, amount: data.amount, status: data.status };
 }
 
-async function startServer() {
-  getServerBillingConfig();
-  await billingStore.hydrate();
-  if (isProd) {
-    try {
-      await billingStore.assertWritable();
-    } catch (err) {
-      console.warn('[billing] Persistent billing store is not writable:', err instanceof Error ? err.message : err);
-    }
-    if (!getAdminFirestore()) {
-      console.warn('[billing] FIREBASE_SERVICE_ACCOUNT is missing; Pro documents cannot be written until it is set.');
-    }
-    if (!isAiConfigured()) {
-      console.warn('[ai] OPENROUTER_API_KEY is missing; AI Coach stays unavailable until it is set.');
-    }
-  }
-  const app = express();
-  if (process.env.TRUST_PROXY === '1' || process.env.VERCEL === '1') {
-    app.set('trust proxy', 1);
-  }
-  app.use(compression());
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (isProd && process.env.ALLOW_IFRAME !== '1') {
-      res.setHeader('X-Frame-Options', 'DENY');
-    }
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    next();
-  });
-  app.use(
-    express.json({
-      limit: '128kb',
-      verify: (req, _res, buf) => {
-        (req as Request & { rawBody?: Buffer }).rawBody = buf;
-      },
-    }),
-  );
+const app = express();
+const isVercel = process.env.VERCEL === '1';
 
-  app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({
-      ok: true,
-      aiConfigured: isAiConfigured(),
-      aiProvider: getAiProvider(),
-    });
+let initPromise: Promise<void> | null = null;
+function ensureServerReady(): Promise<void> {
+  if (!initPromise) {
+    initPromise = (async () => {
+      try {
+        getServerBillingConfig();
+      } catch (err) {
+        console.error('[billing] Configuration error:', err instanceof Error ? err.message : err);
+      }
+      try {
+        await billingStore.hydrate();
+      } catch (err) {
+        console.error('[billing] Failed to hydrate billing store:', err instanceof Error ? err.message : err);
+      }
+      if (isProd) {
+        try {
+          await billingStore.assertWritable();
+        } catch (err) {
+          console.warn('[billing] Persistent billing store is not writable:', err instanceof Error ? err.message : err);
+        }
+        if (!getAdminFirestore()) {
+          console.warn('[billing] FIREBASE_SERVICE_ACCOUNT is missing; Pro documents cannot be written until it is set.');
+        }
+        if (!isAiConfigured()) {
+          console.warn('[ai] OPENROUTER_API_KEY is missing; AI Coach stays unavailable until it is set.');
+        }
+      }
+    })();
+  }
+  return initPromise;
+}
+
+if (process.env.TRUST_PROXY === '1' || isVercel) {
+  app.set('trust proxy', 1);
+}
+app.use(compression());
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (isProd && process.env.ALLOW_IFRAME !== '1') {
+    res.setHeader('X-Frame-Options', 'DENY');
+  }
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+app.use(
+  express.json({
+    limit: '128kb',
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: Buffer }).rawBody = buf;
+    },
+  }),
+);
+app.use('/api', (_req, _res, next) => {
+  ensureServerReady().then(() => next(), next);
+});
+
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    aiConfigured: isAiConfigured(),
+    aiProvider: getAiProvider(),
   });
+});
+
+  // Public non-secret Email OTP configuration (Brevo email OTP only)
+  app.get('/api/auth/email-otp/config', (_req: Request, res: Response) => {
+    const brevoCfg = getBrevoConfig();
+    const adminAuthReady = Boolean(getAdminAuth());
+    res.json(toPublicEmailOtpConfig(brevoCfg, adminAuthReady));
+  });
+
+  const handleEmailOtpSend = async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    if (!billingStore.checkBurstRateLimit(`otp-send:${ip}`, 10)) {
+      res.status(429).json({
+        error: 'Too many OTP requests. Please wait a minute and try again.',
+        code: 'RATE_LIMITED',
+      });
+      return;
+    }
+    const brevoCfg = getBrevoConfig();
+    if (!brevoCfg.enabled || !getAdminAuth()) {
+      res.status(503).json({
+        error: 'Email OTP is not configured on the server yet. Please continue with Google for now.',
+        code: 'EMAIL_OTP_UNAVAILABLE',
+      });
+      return;
+    }
+    const email = normalizeEmail(req.body?.email);
+    if (!email) {
+      res.status(400).json({
+        error: 'Please enter a valid email address.',
+        code: 'INVALID_EMAIL',
+      });
+      return;
+    }
+    const lang: 'en' | 'hi' = req.body?.lang === 'hi' ? 'hi' : 'en';
+    try {
+      let canSend;
+      try {
+        canSend = await emailOtpStore.checkCanSend(email);
+      } catch (storageErr) {
+        console.error('[email-otp] Storage read failed:', storageErr instanceof Error ? storageErr.message : storageErr);
+        res.status(500).json({
+          error: 'Could not prepare the OTP challenge right now. Check server Firestore permissions.',
+          code: 'OTP_STORAGE_ERROR',
+        });
+        return;
+      }
+      if (!canSend.allowed) {
+        const message =
+          canSend.reason === 'cooldown'
+            ? `Please wait ${canSend.retryAfterSeconds}s before requesting another code.`
+            : 'Too many codes requested for this email. Please try again later.';
+        res.status(429).json({
+          error: message,
+          code: canSend.reason === 'cooldown' ? 'OTP_COOLDOWN' : 'OTP_HOURLY_LIMIT',
+          retryAfterSeconds: canSend.retryAfterSeconds,
+        });
+        return;
+      }
+
+      const cfg = getServerBillingConfig();
+      const code = generateOtpCode();
+      try {
+        await emailOtpStore.saveChallenge(email, code, cfg.entitlementSecret, canSend.recentSends);
+      } catch (storageErr) {
+        console.error('[email-otp] Storage write failed:', storageErr instanceof Error ? storageErr.message : storageErr);
+        res.status(500).json({
+          error: 'Could not save the OTP challenge right now. Check server Firestore permissions.',
+          code: 'OTP_STORAGE_ERROR',
+        });
+        return;
+      }
+      try {
+        const sent = await sendBrevoOtpEmail({ email, code, config: brevoCfg, lang });
+        console.log(`[email-otp] Queued via Brevo messageId=${sent.messageId ?? 'unknown'}`);
+      } catch (sendErr) {
+        await emailOtpStore.clearActiveCode(email).catch(() => undefined);
+        if (sendErr instanceof BrevoDeliveryError) {
+          console.error(`[email-otp] Brevo delivery error (${sendErr.code}): ${sendErr.message}`);
+          res.status(sendErr.status).json({
+            error: sendErr.message,
+            code: sendErr.code,
+          });
+          return;
+        }
+        console.error('[email-otp] Delivery failed:', sendErr instanceof Error ? sendErr.message : sendErr);
+        res.status(502).json({
+          error: 'Could not send the OTP email right now. Please try again shortly.',
+          code: 'EMAIL_SEND_FAILED',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        expiresInSeconds: Math.round(OTP_TTL_MS / 1000),
+        cooldownSeconds: Math.round(OTP_RESEND_COOLDOWN_MS / 1000),
+      });
+    } catch (err) {
+      console.error('[email-otp] Send error:', err instanceof Error ? err.message : err);
+      res.status(500).json({
+        error: 'Unable to send OTP right now. Please try again.',
+        code: 'EMAIL_OTP_ERROR',
+      });
+    }
+  };
+  app.post('/api/auth/email-otp/send', handleEmailOtpSend);
+  app.post('/api/auth/email/send', handleEmailOtpSend);
+
+  const handleEmailOtpVerify = async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    if (!billingStore.checkBurstRateLimit(`otp-verify:${ip}`, 20)) {
+      res.status(429).json({
+        error: 'Too many verification attempts. Please wait a minute and try again.',
+        code: 'RATE_LIMITED',
+      });
+      return;
+    }
+    const adminAuth = getAdminAuth();
+    if (!adminAuth) {
+      res.status(503).json({
+        error: 'Email OTP sign-in is not configured on the server yet.',
+        code: 'EMAIL_OTP_UNAVAILABLE',
+      });
+      return;
+    }
+    const email = normalizeEmail(req.body?.email);
+    const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    if (!email || !isValidOtpCode(rawCode)) {
+      res.status(400).json({
+        error: 'Please enter a valid email and 6-digit OTP code.',
+        code: 'INVALID_OTP_INPUT',
+      });
+      return;
+    }
+
+    try {
+      const cfg = getServerBillingConfig();
+      const verification = await emailOtpStore.verifyChallenge(email, rawCode, cfg.entitlementSecret);
+      if (verification.status === 'expired') {
+        res.status(400).json({
+          error: 'This code has expired or was already used. Please request a new OTP.',
+          code: 'OTP_EXPIRED',
+        });
+        return;
+      }
+      if (verification.status === 'locked') {
+        res.status(429).json({
+          error: 'Too many wrong attempts. Please request a new OTP.',
+          code: 'OTP_LOCKED',
+        });
+        return;
+      }
+      if (verification.status === 'invalid') {
+        res.status(400).json({
+          error: `Incorrect code. ${verification.attemptsRemaining} attempt(s) left.`,
+          code: 'OTP_INVALID',
+          attemptsRemaining: verification.attemptsRemaining,
+        });
+        return;
+      }
+
+      let uid: string;
+      try {
+        const existingUser = await adminAuth.getUserByEmail(email);
+        if (!existingUser.emailVerified) {
+          await adminAuth.updateUser(existingUser.uid, { emailVerified: true });
+        }
+        uid = existingUser.uid;
+      } catch (lookupErr) {
+        const errCode =
+          typeof lookupErr === 'object' && lookupErr !== null && 'code' in lookupErr
+            ? String((lookupErr as { code?: unknown }).code ?? '')
+            : '';
+        if (errCode !== 'auth/user-not-found') {
+          throw lookupErr;
+        }
+        const fallbackName = email.split('@')[0]?.replace(/[._-]+/g, ' ').trim().slice(0, 60) || 'Student';
+        const created = await adminAuth.createUser({
+          email,
+          emailVerified: true,
+          displayName: fallbackName,
+        });
+        uid = created.uid;
+      }
+
+      const customToken = await adminAuth.createCustomToken(uid);
+      res.json({ ok: true, customToken, email });
+    } catch (err) {
+      console.error('[email-otp] Verify error:', err instanceof Error ? err.message : err);
+      res.status(500).json({
+        error: 'Unable to complete sign-in right now. Please try again.',
+        code: 'EMAIL_OTP_VERIFY_ERROR',
+      });
+    }
+  };
+  app.post('/api/auth/email-otp/verify', handleEmailOtpVerify);
+  app.post('/api/auth/email/verify', handleEmailOtpVerify);
 
   // Public non-secret billing configuration (never exposes Razorpay secrets)
   app.get('/api/billing/config', (_req: Request, res: Response) => {
@@ -1918,6 +2199,41 @@ async function startServer() {
     res.status(404).json({ error: 'assetlinks.json not found' });
   });
 
+if (isProd) {
+  const distDir = path.resolve(__dirname, 'dist');
+  app.use(
+    express.static(distDir, {
+      setHeaders(res, filePath) {
+        const normalized = filePath.replace(/\\/g, '/');
+        if (normalized.includes('/assets/') || /\/workbox-[^/]+\.js$/.test(normalized)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          return;
+        }
+        if (
+          normalized.endsWith('/index.html') ||
+          normalized.endsWith('/sw.js') ||
+          normalized.endsWith('/manifest.webmanifest')
+        ) {
+          res.setHeader('Cache-Control', 'no-cache');
+          return;
+        }
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+      },
+    }),
+  );
+  app.get('*', (_req: Request, res: Response) => {
+    const indexFile = path.join(distDir, 'index.html');
+    if (fs.existsSync(indexFile)) {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(indexFile);
+    } else {
+      res.status(404).send('Build output missing. Run npm run build first.');
+    }
+  });
+}
+
+async function startServer() {
+  await ensureServerReady();
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1943,45 +2259,17 @@ async function startServer() {
       }
     });
     app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(
-      express.static(distDir, {
-        setHeaders(res, filePath) {
-          const normalized = filePath.replace(/\\/g, '/');
-          if (normalized.includes('/assets/') || /\/workbox-[^/]+\.js$/.test(normalized)) {
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-            return;
-          }
-          if (
-            normalized.endsWith('/index.html') ||
-            normalized.endsWith('/sw.js') ||
-            normalized.endsWith('/manifest.webmanifest')
-          ) {
-            res.setHeader('Cache-Control', 'no-cache');
-            return;
-          }
-          res.setHeader('Cache-Control', 'public, max-age=86400');
-        },
-      }),
-    );
-    app.get('*', (_req: Request, res: Response) => {
-      const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.setHeader('Cache-Control', 'no-cache');
-        res.sendFile(indexFile);
-      } else {
-        res.status(404).send('Build output missing. Run npm run build first.');
-      }
-    });
   }
-
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`MapSingh server listening on http://localhost:${PORT}`);
   });
 }
 
-startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+if (!isVercel) {
+  startServer().catch((err) => {
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
+  });
+}
+
+export default app;

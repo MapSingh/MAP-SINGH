@@ -337,7 +337,12 @@ export async function verifyFirebaseIdToken(
 }
 
 export function isEligibleStudent(user: VerifiedFirebaseUser | null): user is VerifiedFirebaseUser {
-  return Boolean(user && user.emailVerified && user.signInProvider === 'google.com' && user.email);
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      (user.signInProvider === 'google.com' || user.signInProvider === 'custom') &&
+      user.email,
+  );
 }
 
 // Persistent JSON billing/quota store (falls back cleanly to in-memory if FS is read-only)
