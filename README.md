@@ -67,3 +67,5 @@ docker run --env-file .env -e BILLING_STORE_PATH=/data -v mapsingh-data:/data -p
 - `/terms`
 - `/refund`
 - `/delete-account`
+- 
+
